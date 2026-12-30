@@ -2350,7 +2350,7 @@ __srvCtx.app.post("/api/admin/fixture", __srvCtx.admin, (req, res) => {
       if (f.status === "scheduled" && f.err) f.err = "";
     }
   }
-  if (req.body.allowCupRplSameDay !== void 0) {
+  if (req.body.allowCupRplSameDay !== void 0 && (f.comp === "rpl" || f.comp === "cup")) {
     if (req.body.allowCupRplSameDay) {
       f.allowCupRplSameDay = true;
     } else {
