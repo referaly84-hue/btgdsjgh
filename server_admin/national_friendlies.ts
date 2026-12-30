@@ -105,9 +105,21 @@ function ensurePresetForeignNationalTeams() {
   }
   return ch;
 }
-function syncNationalTeamFixtures() {
+let _lastPresetNtSyncAt = 0;
+let _lastPresetNtTeamsLen = -1;
+const PRESET_NT_SYNC_INTERVAL_MS = 10 * 60 * 1000;
+
+function syncNationalTeamFixtures(forcePresets = false) {
   if (!__srvCtx.db || __srvCtx.db._wipedEmpty || !Array.isArray(__srvCtx.db.teams) || !__srvCtx.db.teams.length) return false;
-  let ch = ensurePresetForeignNationalTeams();
+  const nowSync = Date.now();
+  const teamsLen = __srvCtx.db.teams.length;
+  const needPresetSync = forcePresets || _lastPresetNtSyncAt === 0 || _lastPresetNtTeamsLen !== teamsLen || (nowSync - _lastPresetNtSyncAt >= PRESET_NT_SYNC_INTERVAL_MS);
+  let ch = false;
+  if (needPresetSync) {
+    ch = ensurePresetForeignNationalTeams();
+    _lastPresetNtSyncAt = nowSync;
+    _lastPresetNtTeamsLen = __srvCtx.db.teams.length;
+  }
   const activeNtIds = new Set<string>();
   const curSeason = __srvCtx.S();
   for (const tt of ["main", "u21"] as const) {
@@ -195,15 +207,26 @@ function syncNationalTeamFixtures() {
       if (!m.realTime && f.realTime) { m.realTime = f.realTime; ch = true; }
     }
   }
-  const beforeLen = (__srvCtx.db.fixtures || []).length;
-  __srvCtx.db.fixtures = (__srvCtx.db.fixtures || []).filter((f) => {
-    if (!f) return false;
+  const allFx = __srvCtx.db.fixtures || [];
+  let hasStaleNtFx = false;
+  for (let i = 0; i < allFx.length; i++) {
+    const f = allFx[i];
+    if (!f) { hasStaleNtFx = true; break; }
     if ((f.comp === "national" || f.comp === "national_u21") && String(f.id || "").startsWith("ntfix_") && f.status === "scheduled" && !activeNtIds.has(f.id)) {
-      return false;
+      hasStaleNtFx = true;
+      break;
     }
-    return true;
-  });
-  if (__srvCtx.db.fixtures.length !== beforeLen) ch = true;
+  }
+  if (hasStaleNtFx) {
+    __srvCtx.db.fixtures = allFx.filter((f) => {
+      if (!f) return false;
+      if ((f.comp === "national" || f.comp === "national_u21") && String(f.id || "").startsWith("ntfix_") && f.status === "scheduled" && !activeNtIds.has(f.id)) {
+        return false;
+      }
+      return true;
+    });
+    ch = true;
+  }
   if (ch) __srvCtx.invalidateAgg();
   return ch;
 }

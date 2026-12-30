@@ -1308,7 +1308,7 @@ function saveNow(immediatePg = false, dirtyKeys?: string | string[] | Set<string
 
 var mcache =  new Map();
 
-var MAX_MATCH_CACHE = 160;
+var MAX_MATCH_CACHE = 64;
 
 var MATCH_FETCH_BATCH_SIZE = 20;
 

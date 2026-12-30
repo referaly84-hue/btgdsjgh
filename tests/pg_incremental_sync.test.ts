@@ -627,9 +627,10 @@ describe("ensureMatches deduplication, batch chunking & LRU cache", () => {
     assert.equal(new Set(fetchedAll).size, 45);
 
     assert.ok(srv.getMatch("m0"));
-    for (let i = 45; i < 170; i++) {
+    for (let i = 45; i < 75; i++) {
       srv.setMatchCache(`m${i}`, { id: `m${i}`, events: [] });
     }
+    assert.ok(srv.mcache.size <= 64, "mcache must stay bounded at MAX_MATCH_CACHE = 64");
     assert.ok(srv.mcache.has("m0"), "Recently accessed m0 must survive LRU eviction");
     assert.equal(srv.mcache.has("m1"), false, "Unaccessed oldest m1 must be evicted first");
   });

@@ -77,6 +77,8 @@ async function getSharp(): Promise<SharpFn> {
     ensureSharpFontconfig();
     const mod = await import("sharp");
     _sharpFn = mod.default;
+    _sharpFn.cache({ memory: 32, files: 10, items: 50 });
+    _sharpFn.concurrency(1);
   }
   return _sharpFn;
 }
@@ -405,7 +407,16 @@ function sleep(ms: number) {
 }
 
 export function createChannelsController(ctx: ChannelsServerContext) {
+  const MAX_LOGO_DATA_CACHE = 180;
   const logoDataCache = new Map<string, string>();
+  const setLogoDataCache = (key: string, val: string) => {
+    if (logoDataCache.has(key)) logoDataCache.delete(key);
+    logoDataCache.set(key, val);
+    if (logoDataCache.size > MAX_LOGO_DATA_CACHE) {
+      const oldest = logoDataCache.keys().next().value;
+      if (oldest !== undefined) logoDataCache.delete(oldest);
+    }
+  };
   const dispatchQueue: Array<{
     channelId: ChannelId;
     comp: string;
@@ -526,7 +537,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
       try {
         const pngBuf = await renderSvgToPngBuffer(svg, 256);
         const uri = `data:image/png;base64,${pngBuf.toString("base64")}`;
-        logoDataCache.set(fbKey, uri);
+        setLogoDataCache(fbKey, uri);
         return uri;
       } catch {
         return `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;
@@ -594,13 +605,13 @@ export function createChannelsController(ctx: ChannelsServerContext) {
           .png({ compressionLevel: 9 })
           .toBuffer();
         const uri = `data:image/png;base64,${pngBuf.toString("base64")}`;
-        logoDataCache.set(cacheKey, uri);
+        setLogoDataCache(cacheKey, uri);
         return uri;
       }
     } catch {
     }
     const fb = await fallbackPng();
-    logoDataCache.set(cacheKey, fb);
+    setLogoDataCache(cacheKey, fb);
     return fb;
   }
 
