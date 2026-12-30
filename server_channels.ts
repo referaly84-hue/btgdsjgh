@@ -101,27 +101,37 @@ function normalizeSvgFontFamilies(svg: string): string {
     .replace(/\bNoto Sans\b/g, "Liberation Sans");
 }
 
-async function renderSvgToPngBuffer(svg: string, targetWidth = 2400): Promise<Buffer> {
-  const normalizedSvg = normalizeSvgFontFamilies(svg);
-  const fontFiles = getBundledFontFiles();
-  try {
-    const Resvg = await getResvg();
-    const resvg = new Resvg(normalizedSvg, {
-      fitTo: { mode: "width", value: targetWidth },
-      font: {
-        fontFiles,
-        loadSystemFonts: fontFiles.length === 0,
-        defaultFontFamily: "Liberation Sans",
-        sansSerifFamily: "Liberation Sans",
-        monospaceFamily: "JetBrains Mono",
-      },
-    });
-    const rendered = resvg.render();
-    return Buffer.from(rendered.asPng());
-  } catch {
-    const sharp = await getSharp();
-    return await sharp(Buffer.from(normalizedSvg), { density: 144 }).png({ compressionLevel: 9 }).toBuffer();
-  }
+let _svgRenderChain: Promise<void> = Promise.resolve();
+async function renderSvgToPngBuffer(svg: string, targetWidth = 1600): Promise<Buffer> {
+  const effWidth = Math.min(Math.max(16, Math.round(Number(targetWidth) || 1600)), 1600);
+  const runRender = async (): Promise<Buffer> => {
+    await new Promise<void>((r) => setImmediate(r));
+    const normalizedSvg = normalizeSvgFontFamilies(svg);
+    const fontFiles = getBundledFontFiles();
+    try {
+      const Resvg = await getResvg();
+      const resvg = new Resvg(normalizedSvg, {
+        fitTo: { mode: "width", value: effWidth },
+        font: {
+          fontFiles,
+          loadSystemFonts: fontFiles.length === 0,
+          defaultFontFamily: "Liberation Sans",
+          sansSerifFamily: "Liberation Sans",
+          monospaceFamily: "JetBrains Mono",
+        },
+      });
+      const rendered = resvg.render();
+      const out = Buffer.from(rendered.asPng());
+      await new Promise<void>((r) => setImmediate(r));
+      return out;
+    } catch {
+      const sharp = await getSharp();
+      return await sharp(Buffer.from(normalizedSvg), { density: 120 }).png({ compressionLevel: 6 }).toBuffer();
+    }
+  };
+  const next = _svgRenderChain.then(runRender, runRender);
+  _svgRenderChain = next.then(() => undefined, () => undefined);
+  return next;
 }
 
 export type ChannelId = "matchtv" | "rpl" | "fnl" | "cup" | "national" | "national_u21" | "personal_bot";
@@ -887,7 +897,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
       <text x="1152" y="${height - 28}" text-anchor="end" fill="#94a3b8" font-family="'Noto Sans Display','Noto Sans',sans-serif" font-weight="700" font-size="15">ОФИЦИАЛЬНОЕ РАСПИСАНИЕ</text>
     </svg>`;
 
-    const buffer = await renderSvgToPngBuffer(svg, 2400);
+    const buffer = await renderSvgToPngBuffer(svg, 1600);
     return { buffer, svg };
   }
 
@@ -1025,7 +1035,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
       })()}
     </svg>`;
 
-    const buffer = await renderSvgToPngBuffer(svg, 2400);
+    const buffer = await renderSvgToPngBuffer(svg, 1600);
     return { buffer, svg };
   }
 
@@ -1390,7 +1400,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
         <circle cx="54" cy="${height - 28}" r="5.5" fill="#22c55e"/>
         <text x="67" y="${height - 23}" fill="#94a3b8" font-family="'Noto Sans',sans-serif" font-size="13">Матч на вылет: победитель проходит в следующий раунд Пути регионов</text>
       </svg>`;
-      const buffer = await renderSvgToPngBuffer(svg, 2400);
+      const buffer = await renderSvgToPngBuffer(svg, 1600);
       return { buffer, svg };
     }
 
@@ -1591,7 +1601,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
       <text x="533" y="949" fill="#94a3b8" font-family="'Noto Sans',sans-serif" font-size="13">Победитель пары / Суперфинал</text>
       <text x="1152" y="949" text-anchor="end" fill="#64748b" font-family="'JetBrains Mono',monospace" font-size="12">Сезон ${svgEsc(ctx.S())}</text>
     </svg>`;
-    const buffer = await renderSvgToPngBuffer(svg, 2400);
+    const buffer = await renderSvgToPngBuffer(svg, 1600);
     return { buffer, svg };
   }
 
@@ -1658,7 +1668,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
           <circle cx="520" cy="800" r="6" fill="#ef4444"/>
           <text x="534" y="805" fill="#94a3b8" font-family="'Noto Sans',sans-serif" font-size="14">4 место: Вылет</text>
         </svg>`;
-        const buffer = await renderSvgToPngBuffer(svg, 2400);
+        const buffer = await renderSvgToPngBuffer(svg, 1600);
         return { buffer, svg };
       }
     }
@@ -1729,7 +1739,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
       <text x="48" y="${height - 22}" fill="#64748b" font-family="'Noto Sans',sans-serif" font-size="13">Сезон ${svgEsc(ctx.S())} · Обновлено автоматически сразу после завершения тура</text>
     </svg>`;
 
-    const buffer = await renderSvgToPngBuffer(svg, 2400);
+    const buffer = await renderSvgToPngBuffer(svg, 1600);
     return { buffer, svg };
   }
 
@@ -1809,7 +1819,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
       <text x="44" y="${height - 28}" fill="#94a3b8" font-family="'Noto Sans',sans-serif" font-weight="600" font-size="14">${matchesText ? `Матчи: ${svgEsc(truncText(matchesText, 95))}` : "Российский Футбольный Союз · Официальная заявка"}</text>
     </svg>`;
 
-    const buffer = await renderSvgToPngBuffer(svg, 2400);
+    const buffer = await renderSvgToPngBuffer(svg, 1600);
     return { buffer, svg };
   }
 

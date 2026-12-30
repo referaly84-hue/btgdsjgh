@@ -25,7 +25,7 @@ function makeJsonCache(maxEntries = 40) {
     },
     set(key: string, data: any, hasLive = false): CachedJsonEntry {
       const raw = Buffer.from(JSON.stringify(data), "utf8");
-      const gz = raw.length >= 1024 ? gzipSync(raw, { level: 2 }) : raw;
+      const gz = raw.length >= 1024 ? gzipSync(raw, { level: 1 }) : raw;
       const entry: CachedJsonEntry = { key, at: Date.now(), raw, gz, hasLive };
       if (map.size >= maxEntries) {
         const firstKey = map.keys().next().value;

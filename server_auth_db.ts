@@ -593,8 +593,28 @@ var dirtyKvKeys =  new Set();
 var fullScanPending = false;
 var tableWriteChains =  new Map<string, Promise<any>>();
 var fullScanBarrier: Promise<any> | null = null;
-var SYNC_SLICE_MS = 8;
-var SYNC_YIELD_EVERY = 128;
+var MAX_CONCURRENT_SYNC_TX = 2;
+var _activeSyncTx = 0;
+var _syncTxWaiters: Array<() => void> = [];
+async function acquireSyncTxSlot(): Promise<void> {
+  if (_activeSyncTx < MAX_CONCURRENT_SYNC_TX) {
+    _activeSyncTx++;
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    _syncTxWaiters.push(resolve);
+  });
+}
+function releaseSyncTxSlot(): void {
+  const next = _syncTxWaiters.shift();
+  if (next) {
+    next();
+    return;
+  }
+  _activeSyncTx = Math.max(0, _activeSyncTx - 1);
+}
+var SYNC_SLICE_MS = 6;
+var SYNC_YIELD_EVERY = 32;
 var yieldToLoop = () => new Promise<void>((r) => setImmediate(r));
 var ARRAY_TABLE_SET = new Set(ARRAYS.map((a) => a.table));
 var TABLE_DEF_MAP = new Map<string, { kind: "array" | "dict" | "settings" | "kv"; key?: string }>();
@@ -769,7 +789,7 @@ async function upsertRows(c: any, table2: any, rows: any, opts?: { queryTimeoutM
       }
       throw e;
     }
-    if (ci + 1 < chunks.length) await yieldToLoop();
+    if (chunks.length > 4 && ci + 1 < chunks.length) await yieldToLoop();
   }
 }
 async function deleteKeys(c: any, table2: any, keys: any, opts?: { queryTimeoutMs?: number }) {
@@ -809,7 +829,7 @@ async function diffTableAsync(db2: any, table2: any, force = false, onlyKvKeys?:
         if (prevRow?.h !== entry.h) up.push({ key: k, pos: 0, json });
       }
       seen++;
-      if ((seen % SYNC_YIELD_EVERY === 0 || json.length >= 65536) && Date.now() - sliceStart >= SYNC_SLICE_MS) {
+      if ((seen % SYNC_YIELD_EVERY === 0 || json.length >= 16384) && Date.now() - sliceStart >= SYNC_SLICE_MS) {
         await yieldToLoop();
         sliceStart = Date.now();
       }
@@ -889,7 +909,7 @@ async function diffTableAsync(db2: any, table2: any, force = false, onlyKvKeys?:
       if (HANDLED.has(k) || v === void 0) continue;
       processRow(k, 0, v);
       seen++;
-      if ((seen % SYNC_YIELD_EVERY === 0 || (nextRows.get(k)?.json?.length || 0) >= 65536) && Date.now() - sliceStart >= SYNC_SLICE_MS) {
+      if ((seen % SYNC_YIELD_EVERY === 0 || (nextRows.get(k)?.json?.length || 0) >= 16384) && Date.now() - sliceStart >= SYNC_SLICE_MS) {
         await yieldToLoop();
         sliceStart = Date.now();
       }
@@ -996,7 +1016,11 @@ async function syncState(
   }
 
   if (force) {
-    const c = await pool.connect();
+    await acquireSyncTxSlot();
+    const c = await pool.connect().catch((e: any) => {
+      releaseSyncTxSlot();
+      throw e;
+    });
     let txErr: any = null;
     try {
       await runPgQuery(c, "BEGIN", undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
@@ -1026,6 +1050,7 @@ async function syncState(
       throw e;
     } finally {
       releasePgClient(c, txErr);
+      releaseSyncTxSlot();
     }
     metaInitializedSent = true;
     lastMetaSavedAt = savedAt;
@@ -1034,61 +1059,67 @@ async function syncState(
   }
 
   const committedTables = new Set<string>();
-  for (const d of changed) {
-    let lastErr: any = null;
-    for (let attempt = 0; attempt < 2; attempt++) {
-      let c: any = null;
-      let txErr: any = null;
-      try {
-        c = await pool.connect();
-        await runPgQuery(c, "BEGIN", undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
-        await runPgQuery(c, SYNC_STATEMENT_TIMEOUT_SQL, undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
-        await runPgQuery(c, SYNC_LOCK_TIMEOUT_SQL, undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
-        await runPgQuery(c, "SELECT pg_advisory_xact_lock(hashtext($1))", [`vrpl_tbl:${d.table}`], SYNC_CTRL_QUERY_TIMEOUT_MS);
-        if (d.del.length) await deleteKeys(c, d.table, d.del, { queryTimeoutMs: SYNC_QUERY_TIMEOUT_MS });
-        if (d.up.length) await upsertRows(c, d.table, d.up, { queryTimeoutMs: SYNC_QUERY_TIMEOUT_MS });
-        await runPgQuery(
-          c,
-          `INSERT INTO meta (key, value) VALUES ($1, '1'::jsonb) ON CONFLICT (key) DO UPDATE SET value = to_jsonb((COALESCE((meta.value)::bigint, 0) + 1))`,
-          [`sync_ver:${d.table}`],
-          SYNC_CTRL_QUERY_TIMEOUT_MS
-        );
-        await runPgQuery(c, "COMMIT", undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
-        lastErr = null;
-        break;
-      } catch (e: any) {
-        txErr = e;
-        lastErr = e;
-        if (c && !isPgConnectionOrTimeoutError(e)) {
-          await runPgQuery(c, "ROLLBACK", undefined, SYNC_ROLLBACK_TIMEOUT_MS).catch(() => {});
-        }
-        if (attempt === 0 && isPgTransientRetryError(e)) {
+  await acquireSyncTxSlot();
+  try {
+    for (const d of changed) {
+      let lastErr: any = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        let c: any = null;
+        let txErr: any = null;
+        try {
+          c = await pool.connect();
+          await runPgQuery(c, "BEGIN", undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
+          await runPgQuery(c, SYNC_STATEMENT_TIMEOUT_SQL, undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
+          await runPgQuery(c, SYNC_LOCK_TIMEOUT_SQL, undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
+          await runPgQuery(c, "SELECT pg_advisory_xact_lock(hashtext($1))", [`vrpl_tbl:${d.table}`], SYNC_CTRL_QUERY_TIMEOUT_MS);
+          if (d.del.length) await deleteKeys(c, d.table, d.del, { queryTimeoutMs: SYNC_QUERY_TIMEOUT_MS });
+          if (d.up.length) await upsertRows(c, d.table, d.up, { queryTimeoutMs: SYNC_QUERY_TIMEOUT_MS });
+          await runPgQuery(
+            c,
+            `INSERT INTO meta (key, value) VALUES ($1, '1'::jsonb) ON CONFLICT (key) DO UPDATE SET value = to_jsonb((COALESCE((meta.value)::bigint, 0) + 1))`,
+            [`sync_ver:${d.table}`],
+            SYNC_CTRL_QUERY_TIMEOUT_MS
+          );
+          await runPgQuery(c, "COMMIT", undefined, SYNC_CTRL_QUERY_TIMEOUT_MS);
+          lastErr = null;
+          break;
+        } catch (e: any) {
+          txErr = e;
+          lastErr = e;
+          if (c && !isPgConnectionOrTimeoutError(e)) {
+            await runPgQuery(c, "ROLLBACK", undefined, SYNC_ROLLBACK_TIMEOUT_MS).catch(() => {});
+          }
+          if (attempt === 0 && isPgTransientRetryError(e)) {
+            releasePgClient(c, txErr);
+            c = null;
+            const retryWaitMs = isPgConnectionOrTimeoutError(e) ? 600 : 200;
+            await new Promise((r) => setTimeout(r, retryWaitMs));
+            continue;
+          }
+          break;
+        } finally {
           releasePgClient(c, txErr);
-          c = null;
-          await new Promise((r) => setTimeout(r, 200));
-          continue;
         }
-        break;
-      } finally {
-        releasePgClient(c, txErr);
       }
+      if (lastErr) {
+        if (d.isPartialKv) {
+          for (const k of d.partialDeleted || []) dirtyKvKeys.add(k);
+          for (const k of (d.partialNext || new Map()).keys()) dirtyKvKeys.add(k);
+        } else {
+          dirtyTables.add(d.table);
+        }
+        if (lastErr && typeof lastErr === "object") {
+          if (!lastErr.__vrplTable) lastErr.__vrplTable = d.table;
+          if (!lastErr.__vrplDetail && lastErr.__vrplKeysDiag) lastErr.__vrplDetail = lastErr.__vrplKeysDiag;
+          lastErr.__vrplCommittedTables = committedTables;
+        }
+        throw lastErr;
+      }
+      committedTables.add(d.table);
+      applyDiffToLastSynced(d);
     }
-    if (lastErr) {
-      if (d.isPartialKv) {
-        for (const k of d.partialDeleted || []) dirtyKvKeys.add(k);
-        for (const k of (d.partialNext || new Map()).keys()) dirtyKvKeys.add(k);
-      } else {
-        dirtyTables.add(d.table);
-      }
-      if (lastErr && typeof lastErr === "object") {
-        if (!lastErr.__vrplTable) lastErr.__vrplTable = d.table;
-        if (!lastErr.__vrplDetail && lastErr.__vrplKeysDiag) lastErr.__vrplDetail = lastErr.__vrplKeysDiag;
-        lastErr.__vrplCommittedTables = committedTables;
-      }
-      throw lastErr;
-    }
-    committedTables.add(d.table);
-    applyDiffToLastSynced(d);
+  } finally {
+    releaseSyncTxSlot();
   }
   try {
     if (savedAt > lastMetaSavedAt) {

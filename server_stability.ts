@@ -232,8 +232,8 @@ export function createStabilityController(ctx: StabilityContext) {
   const incidentPersistLastAt = new Map<string, number>();
   let incidentPersistActive = 0;
   const INCIDENT_PG_COOLDOWN_MS = 10_000;
-  const INCIDENT_PG_MAX_CONCURRENT = 2;
-  const INCIDENT_PG_FORCE_MAX_CONCURRENT = 4;
+  const INCIDENT_PG_MAX_CONCURRENT = 1;
+  const INCIDENT_PG_FORCE_MAX_CONCURRENT = 2;
 
   let lastLoopTickAt = Date.now();
   let lastLoopLagMs = 0;
@@ -457,6 +457,8 @@ export function createStabilityController(ctx: StabilityContext) {
     if (!force) {
       if (incidentPersistActive >= INCIDENT_PG_MAX_CONCURRENT) return;
       if (incidentPersistInFlight.has(fp)) return;
+      const poolStats = ctx.getPgPoolStats?.();
+      if (poolStats && ((poolStats.total >= 10 && poolStats.idle === 0) || poolStats.waiting > 0)) return;
       const prevAt = incidentPersistLastAt.get(fp) || 0;
       if (prevAt && now - prevAt < INCIDENT_PG_COOLDOWN_MS) return;
     } else if (incidentPersistActive >= INCIDENT_PG_FORCE_MAX_CONCURRENT) {
