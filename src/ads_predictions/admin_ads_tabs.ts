@@ -288,11 +288,23 @@ export async function renderAdminAdsTab(ab: HTMLElement, ov: any, _reloadAdmin: 
                   Ключ читается из файла <code>secrets</code> / <code>secrets.json</code> (переменная <code>flyeroApiKey</code>) в корне проекта.<br>
                   Webhook URL для Flyer (необязательно): <code style="user-select:all;word-break:break-all">${e(fly.webhookUrl || '/api/ads/flyero/webhook')}</code>
                 </div>
-                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;background:var(--soft);padding:8px;border-radius:8px;margin-bottom:10px;font-variant-numeric:tabular-nums">
+                <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center;background:var(--soft);padding:8px;border-radius:8px;margin-bottom:8px;font-variant-numeric:tabular-nums">
                   <div><div class="small muted">Показов</div><b>${fly.shown || 0}</b></div>
                   <div><div class="small muted">Пройдено</div><b>${fly.completed || 0}</b></div>
                   <div><div class="small muted">Активных проп.</div><b>${fly.passedUsersCount || 0}</b></div>
                 </div>
+                ${(() => {
+                  const sr = fly.skipReasons || {};
+                  const bits: string[] = [];
+                  if (sr.noTasks) bits.push(`нет заданий: ${sr.noTasks}`);
+                  if (sr.outsideTelegram) bits.push(`вне TG: ${sr.outsideTelegram}`);
+                  if (sr.initDataInvalid) bits.push(`битый initData: ${sr.initDataInvalid}`);
+                  if (sr.apiUnavailable || sr.apiTimeout) bits.push(`сбой API: ${(Number(sr.apiUnavailable || 0) + Number(sr.apiTimeout || 0))}`);
+                  if (fly.errors && !sr.apiUnavailable && !sr.apiTimeout) bits.push(`ошибки: ${fly.errors}`);
+                  if (sr.maxSkipped) bits.push(`MAX: ${sr.maxSkipped}`);
+                  if (!bits.length && !fly.lastSkipDetail) return '';
+                  return `<div class="small muted" style="line-height:1.4;margin-bottom:8px;padding:6px 8px;border-radius:7px;background:#fefce8;border:1px solid #fde68a;color:#854d0e">${bits.length ? `Пропуски — ${e(bits.join(' · '))}` : ''}${fly.lastSkipDetail ? `${bits.length ? '<br>' : ''}Последний: ${e(fly.lastSkipDetail)}` : ''}</div>`;
+                })()}
                 <div class="row" style="gap:8px;flex-wrap:wrap">
                   <button type="button" class="btn alt sm" id="adcab_test_flyero">▶ Проверить Flyer API</button>
                   <button type="button" class="btn alt sm" id="adcab_reset_flyero">🔄 Сбросить перерывы</button>

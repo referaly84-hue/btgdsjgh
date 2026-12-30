@@ -1370,6 +1370,10 @@ export function registerPredictionsAndAdsAdminRoutes(app: Express, ctx: AdServer
           completed: Number(flyeroStat.completed || 0),
           errors: Number(flyeroStat.errors || 0),
           passedUsersCount: db.flyeroPasses ? Object.keys(db.flyeroPasses).length : 0,
+          skipReasons: flyeroStat.skipReasons || {},
+          lastSkipReason: flyeroStat.lastSkipReason || '',
+          lastSkipDetail: flyeroStat.lastSkipDetail || '',
+          lastSkipAt: Number(flyeroStat.lastSkipAt || 0),
         },
         mgram: {
           configured: mgramCfg.configured,

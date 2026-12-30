@@ -1597,7 +1597,7 @@ export async function ensureFlyeroStartupGate(opts?: { forceCheck?: boolean }): 
       };
       const callOnce = () => Promise.race([
         api('/ads/flyero/status', payload),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('Flyero timeout')), 12000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('Flyero timeout')), 13000)),
       ]);
       try {
         return await callOnce();

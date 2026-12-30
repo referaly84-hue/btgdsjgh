@@ -184,17 +184,28 @@ export function resolveFlyeroTgId(ctx: AdServerContext, req: any): {
   };
 }
 
+function extractFlyeroRawTasks(data: any): any[] {
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.result)) return data.result;
+  if (Array.isArray(data?.result?.tasks)) return data.result.tasks;
+  if (Array.isArray(data?.tasks)) return data.tasks;
+  return [];
+}
+
 function normalizeFlyeroTasks(rawResult: any): FlyeroTaskNormalized[] {
-  if (!Array.isArray(rawResult)) return [];
+  const list = extractFlyeroRawTasks(rawResult);
+  if (!list.length) return [];
   const out: FlyeroTaskNormalized[] = [];
-  for (const item of rawResult) {
+  for (const item of list) {
     if (!item || typeof item !== 'object') continue;
     const signature = String(item.signature || item.id || '').trim().slice(0, 128);
     if (!signature) continue;
     const status = String(item.status || 'incomplete').trim().toLowerCase();
     const completed = ['complete', 'completed', 'done', 'subscribed', 'success', 'ok'].includes(status);
     const linksSet = new Set<string>();
-    const rawLinks = Array.isArray(item.links) ? item.links : [item.links, item.link, item.url].filter(Boolean);
+    const rawLinks = Array.isArray(item.links)
+      ? item.links
+      : [item.links, item.link, item.url, item.task_url, item.bot_url, item.invite_link, item.target_url].filter(Boolean);
     for (const rl of rawLinks) {
       const val = rl && typeof rl === 'object' ? (rl.url || rl.link || rl.href || '') : rl;
       const safe = isSafeOutboundExternalUrl(val);
@@ -243,7 +254,7 @@ async function callFlyeroApi(
           Accept: 'application/json',
         },
         body: JSON.stringify({ key: apiKey, ...payload }),
-        signal: AbortSignal.timeout(3500),
+        signal: AbortSignal.timeout(3000),
       });
       const text = await resp.text();
       let json: any = null;
@@ -527,11 +538,56 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
     return undefined;
   };
 
+  const flyeroSkipLogAt = new Map<string, number>();
+  const recordFlyeroSkip = (
+    db: any,
+    reason: 'disabledOrNoKey' | 'cachedPass' | 'outsideTelegram' | 'initDataInvalid' | 'maxSkipped' | 'noTasks' | 'apiUnavailable' | 'apiTimeout',
+    detail: string,
+    actorKey: string,
+    tgIdStr: string,
+    logEvent = false
+  ) => {
+    const now = Date.now();
+    const dbStat = ensureDbAdStat(db, 'flyero_startup');
+    dbStat.skipReasons ||= {};
+    dbStat.skipReasons[reason] = Number(dbStat.skipReasons[reason] || 0) + 1;
+    dbStat.lastSkipReason = reason;
+    dbStat.lastSkipDetail = String(detail || '').slice(0, 220);
+    dbStat.lastSkipAt = now;
+    if (!logEvent) return;
+    const throttleKey = `${reason}:${tgIdStr || actorKey || 'guest'}`;
+    const prevAt = flyeroSkipLogAt.get(throttleKey) || 0;
+    if (now - prevAt < 60_000) return;
+    flyeroSkipLogAt.set(throttleKey, now);
+    if (flyeroSkipLogAt.size > 200) {
+      const oldest = flyeroSkipLogAt.keys().next().value;
+      if (oldest !== undefined) flyeroSkipLogAt.delete(oldest);
+    }
+    const isErrorEvent = reason === 'apiUnavailable' || reason === 'apiTimeout' || reason === 'initDataInvalid';
+    if (!isErrorEvent) return;
+    pushAdEvent(ctx, {
+      type: 'error',
+      blockKey: 'flyero_startup',
+      blockId: 'flyero',
+      actorKey,
+      tgId: tgIdStr,
+      detail: String(detail || reason).slice(0, 240),
+    });
+  };
+
   const handleFlyeroStatus = async (req: any, res: any) => {
     pruneFlyeroAndLinkniSessions();
     const db = ctx.getDb();
     const cfg = getFlyeroSettings(ctx, db);
     if (!cfg.configured || !cfg.enabled) {
+      recordFlyeroSkip(
+        db,
+        'disabledOrNoKey',
+        !cfg.configured ? 'Ключ Flyer не задан' : 'Flyer отключён в настройках',
+        'system',
+        '',
+        false
+      );
       return res.json({
         ok: 1,
         configured: cfg.configured,
@@ -546,6 +602,10 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
 
     const actor = resolveActor(req);
     const { tgIdStr, tgIdNum, tgLang } = resolveFlyeroTgId(ctx, req);
+    const initDataSent = !!(
+      (typeof req.body?.tgInitData === 'string' && req.body.tgInitData.trim()) ||
+      (typeof req.headers?.['x-tg-init-data'] === 'string' && req.headers['x-tg-init-data'].trim())
+    );
     const passKey = tgIdStr ? `tg_${tgIdStr}` : actor.actorKey;
     const forceCheck = req.body?.forceCheck === true || req.query?.forceCheck === '1';
 
@@ -557,6 +617,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
       ? Math.min(Number(existingPass.expiresAt || 0), Number(existingPass.passedAt || 0) + passTtlMs)
       : 0;
     if (!forceCheck && passTtlMs > 0 && existingPass && passValidUntil > now) {
+      recordFlyeroSkip(db, 'cachedPass', `Активен пропуск до ${new Date(passValidUntil).toISOString()}`, actor.actorKey, tgIdStr, false);
       return res.json({
         ok: 1,
         configured: true,
@@ -571,6 +632,25 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
     }
 
     if (!tgIdNum || !Number.isFinite(tgIdNum)) {
+      if (initDataSent) {
+        recordFlyeroSkip(
+          db,
+          'initDataInvalid',
+          'Передан tgInitData, но подпись не прошла проверку (проверьте токен бота или срок auth_date > 24ч)',
+          actor.actorKey,
+          '',
+          true
+        );
+      } else {
+        recordFlyeroSkip(
+          db,
+          'outsideTelegram',
+          'Вход без Telegram Mini App (tgId не определён)',
+          actor.actorKey,
+          '',
+          !cfg.requireOutsideTg
+        );
+      }
       if (cfg.requireOutsideTg) {
         const botUn = await resolveTelegramBotUsername(ctx, cfg.apiKey);
         return res.json({
@@ -611,9 +691,20 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
     };
 
     const statusWork = (async () => {
-      const botMeta = await getFlyeroBotMeta(cfg.apiKey);
-      if (settled) return;
-      if (botMeta?.type === 'max') {
+      const keyHash = hashApiKeyShort(cfg.apiKey);
+      const cachedMeta =
+        cachedFlyeroBotMeta &&
+        cachedFlyeroBotMeta.apiKeyHash === keyHash &&
+        Date.now() - cachedFlyeroBotMeta.fetchedAt < FLYERO_BOT_META_TTL_MS
+          ? cachedFlyeroBotMeta
+          : null;
+
+      if (!cachedMeta) {
+        void getFlyeroBotMeta(cfg.apiKey).catch(() => {});
+      }
+
+      if (cachedMeta?.type === 'max') {
+        recordFlyeroSkip(db, 'maxSkipped', 'Ресурс Flyer имеет тип MAX (пропущено в Telegram)', actor.actorKey, tgIdStr, true);
         return sendOnce({
           ok: 1,
           configured: true,
@@ -640,14 +731,14 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
         if (settled) return;
         if (!chkRes.ok) {
           dbStat.errors = Number(dbStat.errors || 0) + 1;
-          pushAdEvent(ctx, {
-            type: 'error',
-            blockKey: 'flyero_startup',
-            blockId: 'flyero',
-            actorKey: actor.actorKey,
-            tgId: tgIdStr,
-            detail: `Flyer check недоступен (fail-open): ${chkRes.error || 'ошибка сети'}`,
-          });
+          recordFlyeroSkip(
+            db,
+            'apiUnavailable',
+            `Flyer check недоступен (fail-open): ${chkRes.error || 'ошибка сети'}`,
+            actor.actorKey,
+            tgIdStr,
+            true
+          );
           return sendOnce({
             ok: 1,
             configured: true,
@@ -715,7 +806,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
         });
       };
 
-      if (botMeta?.type === 'sub') {
+      if (cachedMeta?.type === 'sub') {
         return await runSubCheckFallback();
       }
 
@@ -728,17 +819,33 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
 
       if (!apiRes.ok) {
         if (apiRes.prohibitedMethod) {
+          const freshMeta = await getFlyeroBotMeta(cfg.apiKey);
+          if (settled) return;
+          if (freshMeta?.type === 'max') {
+            recordFlyeroSkip(db, 'maxSkipped', 'Ресурс Flyer имеет тип MAX (пропущено в Telegram)', actor.actorKey, tgIdStr, true);
+            return sendOnce({
+              ok: 1,
+              configured: true,
+              enabled: true,
+              required: false,
+              passed: true,
+              maxSkipped: true,
+              intervalHours: cfg.intervalHours,
+              tasksLimit: cfg.tasksLimit,
+              tasks: [],
+            });
+          }
           return await runSubCheckFallback();
         }
         dbStat.errors = Number(dbStat.errors || 0) + 1;
-        pushAdEvent(ctx, {
-          type: 'error',
-          blockKey: 'flyero_startup',
-          blockId: 'flyero',
-          actorKey: actor.actorKey,
-          tgId: tgIdStr,
-          detail: `Flyer get_tasks недоступен (fail-open): ${apiRes.error || 'ошибка сети'}`,
-        });
+        recordFlyeroSkip(
+          db,
+          'apiUnavailable',
+          `Flyer get_tasks недоступен (fail-open): ${apiRes.error || 'ошибка сети'}`,
+          actor.actorKey,
+          tgIdStr,
+          true
+        );
         return sendOnce({
           ok: 1,
           configured: true,
@@ -752,7 +859,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
         });
       }
 
-      const allTasks = normalizeFlyeroTasks(apiRes.data?.result);
+      const allTasks = normalizeFlyeroTasks(apiRes.data);
       const incomplete = allTasks
         .filter((t) => !t.completed && t.links.length > 0)
         .slice(0, cfg.tasksLimit)
@@ -761,6 +868,10 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
         // Не выдаём 24-часовой пропуск, если у Flyer временно нет доступных заданий,
         // чтобы при следующем входе проверка снова запросила актуальные задания.
         dbStat.lastAt = now;
+        const noTaskDetail = allTasks.length > 0
+          ? `Flyer вернул ${allTasks.length} зад., но все выполнены или без ссылок`
+          : 'Flyer get_tasks вернул 0 заданий для пользователя';
+        recordFlyeroSkip(db, 'noTasks', noTaskDetail, actor.actorKey, tgIdStr, true);
         return sendOnce({
           ok: 1,
           configured: true,
@@ -820,14 +931,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
       deadlineTimer = setTimeout(() => {
         if (!settled && !res.headersSent) {
           dbStat.errors = Number(dbStat.errors || 0) + 1;
-          pushAdEvent(ctx, {
-            type: 'error',
-            blockKey: 'flyero_startup',
-            blockId: 'flyero',
-            actorKey: actor.actorKey,
-            tgId: tgIdStr,
-            detail: 'Flyer status таймаут 8с (fail-open)',
-          });
+          recordFlyeroSkip(db, 'apiTimeout', 'Flyer status таймаут 10с (fail-open)', actor.actorKey, tgIdStr, true);
           sendOnce({
             ok: 1,
             configured: true,
@@ -842,7 +946,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
           });
         }
         resolve();
-      }, 8000);
+      }, 10000);
       deadlineTimer.unref?.();
     });
 
@@ -995,7 +1099,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
       }
 
       const assignedSet = new Set(targetSigs);
-      const refreshedAll = normalizeFlyeroTasks(tasksRes.data?.result);
+      const refreshedAll = normalizeFlyeroTasks(tasksRes.data);
       remaining = refreshedAll
         .filter((t) => assignedSet.has(t.signature) && !passedCheckSigs.has(t.signature) && !t.completed && t.links.length > 0)
         .slice(0, cfg.tasksLimit)
@@ -1090,7 +1194,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
         ...(tgLang ? { language_code: tgLang } : {}),
         limit: Math.max(cfg.tasksLimit + 2, 5),
       });
-      if (tRes.ok) tasksCount = normalizeFlyeroTasks(tRes.data?.result).filter((t) => !t.completed && t.links.length > 0).slice(0, cfg.tasksLimit).length;
+      if (tRes.ok) tasksCount = normalizeFlyeroTasks(tRes.data).filter((t) => !t.completed && t.links.length > 0).slice(0, cfg.tasksLimit).length;
     }
     const details = [
       botType ? `тип: ${botType}` : '',
