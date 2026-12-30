@@ -92,20 +92,18 @@ export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
             adsgramSdkFailedAt = 0;
           }
           return cachedAdsgramSdkJs;
-        } catch (err) {
+        } catch {
           adsgramSdkFailedAt = Date.now();
-          if (cachedAdsgramSdkJs) return cachedAdsgramSdkJs;
-          throw err;
+          return cachedAdsgramSdkJs || '';
         } finally {
           adsgramSdkFetchInFlight = null;
         }
       })();
+      adsgramSdkFetchInFlight = task.catch(() => cachedAdsgramSdkJs || '');
       if (shouldRevalidate) {
         // Stale-while-revalidate: never block requests while refreshing an existing copy.
-        adsgramSdkFetchInFlight = task.catch(() => cachedAdsgramSdkJs);
         return cachedAdsgramSdkJs;
       }
-      adsgramSdkFetchInFlight = task;
     }
     if (!forceRefresh && cachedAdsgramSdkJs) {
       return cachedAdsgramSdkJs;

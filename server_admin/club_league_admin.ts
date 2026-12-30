@@ -1583,7 +1583,10 @@ __srvCtx.app.post("/api/admin/team-owner", __srvCtx.admin, (req, res) => {
     for (const [tok, sess] of Object.entries(__srvCtx.db.sessions || {}) as [string, any][]) {
       if (sess?.role === "club" && sess.teamId === t.id) {
         delete __srvCtx.db.sessions[tok];
-        __srvCtx.pgDeleteSession?.(tok);
+        void __srvCtx.pgDeleteSession?.(tok)?.catch((e: any) => {
+          console.error("PostgreSQL: удаление сессии (admin hasOwner):", e?.message || e);
+          __srvCtx.stabilityCtrl?.recordDatabaseError("PostgreSQL pgDeleteSession(admin hasOwner)", e);
+        });
       }
     }
   }
@@ -1648,7 +1651,10 @@ __srvCtx.app.post("/api/admin/club/remove-user", __srvCtx.admin, (req, res) => {
     for (const [tok, sess] of Object.entries(__srvCtx.db.sessions || {}) as [string, any][]) {
       if (sess?.role === "club" && sess.teamId === tm.id) {
         delete __srvCtx.db.sessions[tok];
-        __srvCtx.pgDeleteSession?.(tok);
+        void __srvCtx.pgDeleteSession?.(tok)?.catch((e: any) => {
+          console.error("PostgreSQL: удаление сессии (admin remove-user):", e?.message || e);
+          __srvCtx.stabilityCtrl?.recordDatabaseError("PostgreSQL pgDeleteSession(admin remove-user)", e);
+        });
         sessionsCleared++;
       }
     }

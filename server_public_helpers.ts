@@ -1295,7 +1295,14 @@ async function getTeamStats(teamId: any, query: any, includePortrait = false, vi
     filteredFx = filteredFx.filter((f: any) => (f.season || __srvCtx.S()) === activeSeason);
   }
   filteredFx.sort((a: any, b: any) => (a.date + (a.time || "")).localeCompare(b.date + (b.time || "")));
-  await __srvCtx.ensureMatches(filteredFx.filter((f: any) => f.st?.players).map((f: any) => f.id));
+  let statsDegraded = false;
+  try {
+    await __srvCtx.ensureMatches(filteredFx.filter((f: any) => f.st?.players).map((f: any) => f.id));
+  } catch (e: any) {
+    statsDegraded = true;
+    console.warn(`[getTeamStats] ensureMatches degraded for ${teamId}:`, e?.message || e);
+    __srvCtx.stabilityCtrl?.recordDatabaseError?.("PostgreSQL ensureMatches(teamStats)", e);
+  }
   let matches = 0, wins = 0, draws = 0, losses = 0;
   let goalsFor = 0, goalsAgainst = 0;
   let xg = 0, xga = 0;
@@ -1645,7 +1652,13 @@ async function getTeamStats(teamId: any, query: any, includePortrait = false, vi
   const loanedOutRaw = (__srvCtx.db.players || []).filter((p: any) => p.loanFromId === teamId && p.teamId !== teamId);
   let loanedOutPlayers: any[] = [];
   if (loanedOutRaw.length) {
-    const loStatsMap = await summarizePlayersSeasonStatsAsync(loanedOutRaw.map((p: any) => p.id), activeSeason);
+    let loStatsMap = new Map<string, any>();
+    try {
+      loStatsMap = await summarizePlayersSeasonStatsAsync(loanedOutRaw.map((p: any) => p.id), activeSeason);
+    } catch (e: any) {
+      statsDegraded = true;
+      console.warn(`[getTeamStats] loanedOut stats degraded for ${teamId}:`, e?.message || e);
+    }
     loanedOutPlayers = loanedOutRaw.map((p: any) => {
       const stEntry = loStatsMap.get(p.id);
       const loanToName = p.abroadClub ? `${p.abroadClub} (${p.abroadCountry || "за рубеж"})` : (p.teamId ? __srvCtx.tn(p.teamId) : "Другой клуб");
@@ -1672,7 +1685,13 @@ async function getTeamStats(teamId: any, query: any, includePortrait = false, vi
       };
     });
   }
-  const teamGkMetrics = await computeGoalkeeperCompMetrics(__srvCtx.getAdvancedStatsCtx(), filteredFx);
+  let teamGkMetrics = new Map<string, any>();
+  try {
+    teamGkMetrics = await computeGoalkeeperCompMetrics(__srvCtx.getAdvancedStatsCtx(), filteredFx);
+  } catch (e: any) {
+    statsDegraded = true;
+    console.warn(`[getTeamStats] gk metrics degraded for ${teamId}:`, e?.message || e);
+  }
   const playersWithLoanMeta = playersList.map((pl: any) => {
     const dbP = __srvCtx.player(pl.pid);
     const mins = Number(pl.min || 0);
@@ -1763,7 +1782,9 @@ async function getTeamStats(teamId: any, query: any, includePortrait = false, vi
       bestGk
     }
   };
-  _teamStatsMemo.set(memoKey, { at: Date.now(), data: result });
+  if (!statsDegraded) {
+    _teamStatsMemo.set(memoKey, { at: Date.now(), data: result });
+  }
   return { ...result };
 }
 

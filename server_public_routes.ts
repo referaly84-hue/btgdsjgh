@@ -58,6 +58,7 @@ const _fixturesJsonCache = makeJsonCache(36);
 const _tableJsonCache = makeJsonCache(20);
 const _regsJsonCache = makeJsonCache(8);
 const _stateLiteJsonCache = makeJsonCache(6);
+const _stateLiteClubJsonCache = makeJsonCache(24);
 const _cupStructureJsonCache = makeJsonCache(6);
 const _matchWeatherRefreshAt = new Map<string, number>();
 const MATCH_WEATHER_RETRY_MS = 10 * 60 * 1000;
@@ -91,11 +92,13 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   const notifs = Array.isArray(__srvCtx.db.clubNotifications) ? __srvCtx.db.clubNotifications : [];
   const clubNotifsTop: any[] = [];
   let unreadNotificationsCount = 0;
+  let clubNotifCount = 0;
   if (req.me?.role === "club" && req.me.teamId) {
     const tid = req.me.teamId;
     for (let i = 0; i < notifs.length; i++) {
       const n = notifs[i];
       if (!n || n.teamId !== tid) continue;
+      clubNotifCount++;
       if (clubNotifsTop.length < 15) clubNotifsTop.push(n);
       if (!n.read) unreadNotificationsCount++;
     }
@@ -129,11 +132,23 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   const ldWarmup = ld?.warmupStep || 0;
   const ldStartedAt = ld?.startedAt || null;
   const matchTvLive = __srvCtx.matchTvCtrl ? __srvCtx.matchTvCtrl.getLiveStateSummary() : { active: false, hasEpisode: false };
-  const isCacheableLite = isLite && !req.query?.teamId && (!req.me || req.me.role === "admin");
-  const liteScope = req.me?.role === "admin" ? "a" : "g";
-  if (isCacheableLite) {
-    const liteKey = `${liteScope}|${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
+  const requestedTeamId = String(req.query?.teamId || "").trim();
+  const isGuestOrAdminLite = isLite && !requestedTeamId && (!req.me || req.me.role === "admin");
+  const isClubLite = isLite && !isGuestOrAdminLite && (!!req.me || !requestedTeamId);
+  const liteScope = req.me?.role === "admin"
+    ? (requestedTeamId ? `a:${requestedTeamId}` : "a")
+    : (req.me?.role === "club" ? `c:${req.me.teamId || ""}:${requestedTeamId}` : "g");
+  const notifSig = req.me?.role === "club" && req.me.teamId
+    ? `${clubNotifCount}:${unreadNotificationsCount}:${clubNotifsTop[0]?.id || ""}:${clubNotifsTop[0]?.read ? 1 : 0}`
+    : "";
+  const liteKey = isLite
+    ? `${liteScope}|${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}|${notifSig}`
+    : "";
+  if (isGuestOrAdminLite) {
     const liteHit = _stateLiteJsonCache.get(liteKey, 1500);
+    if (liteHit) return sendCachedJson(req, res, liteHit);
+  } else if (isClubLite || (isLite && !req.me)) {
+    const liteHit = (req.me ? _stateLiteClubJsonCache : _stateLiteJsonCache).get(liteKey, 1500);
     if (liteHit) return sendCachedJson(req, res, liteHit);
   }
   let liveItems: any[] = [];
@@ -188,9 +203,11 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
     matchTvLive,
   };
   if (isLite) {
-    if (isCacheableLite) {
-      const liteKey = `${liteScope}|${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
+    if (isGuestOrAdminLite || !req.me) {
       return sendCachedJson(req, res, _stateLiteJsonCache.set(liteKey, payload, liveCnt > 0));
+    }
+    if (isClubLite) {
+      return sendCachedJson(req, res, _stateLiteClubJsonCache.set(liteKey, payload, liveCnt > 0));
     }
     return res.json(payload);
   }
