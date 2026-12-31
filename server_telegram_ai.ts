@@ -421,12 +421,20 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     canonicalSys = canonicalSys ? `${canonicalSys}\nОтвечай строго в формате JSON без markdown и лишнего текста.` : "Отвечай строго в формате JSON без markdown и лишнего текста.";
   }
 
+  const llmCallStartedAt = Date.now();
+  const matchBudgetMs = isFullMatchTask ? 95_000 : 0;
+  const remainingBudgetMs = () => (matchBudgetMs ? matchBudgetMs - (Date.now() - llmCallStartedAt) : Infinity);
+
   const runProviderAttempt = async (p: any, model: string, useGrounded: boolean) => {
     const provRun = { ...p, model };
     const keyTail = "\u2026" + String(p.key || "").slice(-4);
     const t0 = Date.now();
     let rawText = "";
-    const callOpts: any = { json, schema, temp, max, grounded: useGrounded, thinking };
+    const remMs = remainingBudgetMs();
+    const cappedTimeoutMs = matchBudgetMs
+      ? Math.max(15_000, Math.min(p.n === "gemini" ? 38_000 : 36_000, remMs))
+      : undefined;
+    const callOpts: any = { json, schema, temp, max, grounded: useGrounded, thinking, ...(cappedTimeoutMs ? { timeoutMs: cappedTimeoutMs } : {}) };
     const inFlightKey = p.n === "gemini" ? String(p.key || "") : "";
     if (inFlightKey) geminiKeyInFlight.set(inFlightKey, (geminiKeyInFlight.get(inFlightKey) || 0) + 1);
     try {
@@ -503,11 +511,12 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     }
 
     let geminiErrorsInCall = 0;
+    let geminiSlowTimeoutsInCall = 0;
     const maxGeminiErrors = Math.min(6, Math.max(4, gProvs.length + 2));
     let modelIdx = 0;
     let sameModelErrs = 0;
     let keyCursor = 0;
-    while (geminiErrorsInCall < maxGeminiErrors && !isGeminiCircuitOpen(Date.now()) && modelIdx < modelChain.length) {
+    while (geminiErrorsInCall < maxGeminiErrors && geminiSlowTimeoutsInCall < 2 && remainingBudgetMs() >= 15_000 && !isGeminiCircuitOpen(Date.now()) && modelIdx < modelChain.length) {
       const modelCandidate = modelChain[modelIdx];
       let picked: any = null;
       let pickedLoad = Infinity;
@@ -551,6 +560,9 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
 
       trackErr(errObj);
       geminiErrorsInCall++;
+      if (isTimeoutOrOverloadErr(errObj) && (errObj.name === "AbortError" || errObj.status === 408 || errObj.status === 504 || errObj.status === 524)) {
+        geminiSlowTimeoutsInCall++;
+      }
       sameModelErrs++;
       if (!errObj.badJson) recordGeminiFailure();
       if (!errObj.truncated && (errObj.authInvalid || errObj.status === 401 || errObj.status === 403 || errObj.status === 408 || errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError)) {
@@ -560,17 +572,18 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
         modelIdx++;
         sameModelErrs = 0;
       }
-      if (geminiErrorsInCall < maxGeminiErrors && !isGeminiCircuitOpen(Date.now())) {
+      if (geminiErrorsInCall < maxGeminiErrors && geminiSlowTimeoutsInCall < 2 && remainingBudgetMs() >= 15_000 && !isGeminiCircuitOpen(Date.now())) {
         await __srvCtx.sleep(errObj.status === 429 ? 750 : (errObj.badJson ? 80 : 250));
       }
     }
   }
 
+  let mistralTimedOutInCall = false;
   const tryMistralModel = async (targetModel: string, maxFailures: number) => {
-    if (!mProvs.length || !targetModel) return null;
+    if (!mProvs.length || !targetModel || mistralTimedOutInCall || remainingBudgetMs() < 15_000) return null;
     let errorsOnModel = 0;
     let cursor = 0;
-    while (errorsOnModel < maxFailures) {
+    while (errorsOnModel < maxFailures && !mistralTimedOutInCall && remainingBudgetMs() >= 15_000) {
       const avail = mProvs.filter((p: any) => !__srvCtx.getCooldownEntry(p.key, "__AUTH__", Date.now()) && !__srvCtx.getCooldownEntry(p.key, targetModel, Date.now()));
       if (!avail.length) break;
       const p = avail[cursor % avail.length];
@@ -588,17 +601,21 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
         __srvCtx.coolKey(p, errObj, targetModel);
         const hasOtherAvail = mProvs.some((cand: any) => !__srvCtx.getCooldownEntry(cand.key, "__AUTH__", Date.now()) && !__srvCtx.getCooldownEntry(cand.key, targetModel, Date.now()));
         if (hasOtherAvail) continue;
+        __srvCtx.mistralSkipUntil = Date.now() + 30 * 60 * 1000;
         errorsOnModel++;
         recordMistralOutcome(targetModel, false);
         break;
       }
 
+      if (errObj.name === "AbortError" || errObj.status === 408) {
+        mistralTimedOutInCall = true;
+      }
       errorsOnModel++;
       recordMistralOutcome(targetModel, false);
       if (errObj.status === 408 || errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError) {
         __srvCtx.coolKey(p, errObj, targetModel);
       }
-      if (errorsOnModel >= maxFailures || (targetModel === (__srvCtx.HARDCODED.mistralModel || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL) && isMistralUsingFallback(Date.now())) || __srvCtx.mistralSkipUntil > Date.now()) {
+      if (mistralTimedOutInCall || errorsOnModel >= maxFailures || (targetModel === (__srvCtx.HARDCODED.mistralModel || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL) && isMistralUsingFallback(Date.now())) || __srvCtx.mistralSkipUntil > Date.now()) {
         break;
       }
       await __srvCtx.sleep(errObj.status === 429 ? 1300 : (errObj.badJson ? 80 : 250));
@@ -608,7 +625,7 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
 
   // Allow secondary providers (Mistral / OpenRouter) as failover even on full match tasks when Gemini is exhausted or timing out.
   const allowSecondaryProviders = true;
-  if (allowSecondaryProviders && mProvs.length && !(__srvCtx.mistralSkipUntil > Date.now())) {
+  if (allowSecondaryProviders && mProvs.length && !(__srvCtx.mistralSkipUntil > Date.now()) && remainingBudgetMs() >= 15_000) {
     const mPrimary = __srvCtx.HARDCODED.mistralModel || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL;
     const mFallback = __srvCtx.HARDCODED.mistralFallbackModel || __srvCtx.DEFAULT_MISTRAL_FALLBACK_MODEL;
 
@@ -617,14 +634,15 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
       if (primaryText !== null) return primaryText;
     }
 
-    if (mFallback && mFallback !== mPrimary && isMistralUsingFallback(Date.now()) && !(__srvCtx.mistralSkipUntil > Date.now())) {
+    if (!mistralTimedOutInCall && mFallback && mFallback !== mPrimary && isMistralUsingFallback(Date.now()) && !(__srvCtx.mistralSkipUntil > Date.now()) && remainingBudgetMs() >= 15_000) {
       const fallbackText = await tryMistralModel(mFallback, 2);
       if (fallbackText !== null) return fallbackText;
     }
   }
 
-  if (allowSecondaryProviders) {
+  if (allowSecondaryProviders && remainingBudgetMs() >= 12_000) {
     for (const p of oProvs) {
+      if (remainingBudgetMs() < 12_000) break;
       if (__srvCtx.getCooldownEntry(p.key, p.model, Date.now())) continue;
       hadAnyAttempt = true;
       const res = await runProviderAttempt(p, p.model, false);

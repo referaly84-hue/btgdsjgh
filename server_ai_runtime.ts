@@ -321,8 +321,8 @@ function recordAiKeyAttempt(key: string, model: string, info: { ok: boolean; ms:
 
 async function callProv(p: any, sys: string, user: string, o: any = {}) {
   const defaultTimeoutMs = p.n === "gemini"
-    ? (o.max >= 16e3 ? 45e3 : o.max >= 4e3 ? 35e3 : 20e3)
-    : (o.max >= 16e3 ? 50e3 : o.max >= 4e3 ? 35e3 : 20e3);
+    ? (o.max >= 16e3 ? 38e3 : o.max >= 4e3 ? 30e3 : 20e3)
+    : (o.max >= 16e3 ? 36e3 : o.max >= 4e3 ? 28e3 : 20e3);
   const timeoutMs = o.timeoutMs || defaultTimeoutMs;
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), timeoutMs);
   try {
@@ -516,6 +516,15 @@ async function callProv(p: any, sys: string, user: string, o: any = {}) {
       return rawContent.map((part: any) => typeof part === "string" ? part : (part?.text || "")).join("");
     }
     return "";
+  } catch (err: any) {
+    if (p.n !== "gemini" && (ctl.signal.aborted || err?.name === "AbortError" || /this operation was aborted/i.test(String(err?.message || "")))) {
+      const label = p.n === "mistral" ? "Mistral" : p.n === "openrouter" ? "OpenRouter" : String(p.n || "ИИ");
+      throw Object.assign(
+        new Error(`Превышен таймаут ожидания ответа от ${label} API (${Math.round(timeoutMs / 1000)} с)`),
+        { name: "AbortError", status: 408 }
+      );
+    }
+    throw err;
   } finally {
     clearTimeout(to);
   }
@@ -530,6 +539,8 @@ function llog(e: any) {
 var aiHistoryLoadedFromPg = false;
 
 var keyCooldown =  new Map();
+var geminiKeyProject = new Map<string, string>();
+var geminiProjectCooldown = new Map<string, { until: number; status: number; daily: boolean; model: string; streak: number; reason: string }>();
 
 var modelErrorStreak =  new Map<string, { streak: number; lastFailAt: number; lastOkAt: number; lastErr: string }>();
 
@@ -633,9 +644,9 @@ var coolKey = (p: any, e: any, modelOverride?: string) => {
     ? (e.retryAfterMs || (streak >= 2 ? 25e3 : 10e3))
     : (e.retryAfterMs || (streak >= 2 ? 12e4 : 6e4));
   const ms = isBilling
-    ? 60 * 6e4
+    ? 240 * 6e4
     : isAuth
-      ? 30 * 6e4
+      ? 120 * 6e4
       : e.status === 404
         ? 60 * 6e4
         : e.daily
@@ -659,6 +670,29 @@ var coolKey = (p: any, e: any, modelOverride?: string) => {
   };
   const ck = isAuth ? coolKeyId(p.key, "__AUTH__") : coolKeyId(p.key, model);
   keyCooldown.set(ck, cdEntry);
+  // Google enforces per-minute API/project quotas across ALL models sharing the same project_number.
+  if (!isAuth && p?.n === "gemini" && e.status === 429) {
+    const errText = String(e.message || "");
+    const pm = errText.match(/project_number:(\d+)/i);
+    if (pm && pm[1]) {
+      geminiKeyProject.set(p.key, pm[1]);
+    }
+    const isProjectWideRateLimit = !e.daily && /API requests|request limit per minute for a region|GenerateContent request limit per minute/i.test(errText);
+    if (isProjectWideRateLimit) {
+      keyCooldown.set(coolKeyId(p.key, "__PROJ429__"), cdEntry);
+      const projNum = (pm && pm[1]) || geminiKeyProject.get(p.key);
+      if (projNum) {
+        geminiProjectCooldown.set(projNum, {
+          until: now + rateLimitMs,
+          status: 429,
+          daily: false,
+          model,
+          streak,
+          reason: errText.slice(0, 220)
+        });
+      }
+    }
+  }
   // Google shares Free Tier daily quotas between aliased Flash models (e.g. gemini-3.5-flash reports model: gemini-3.6-flash).
   if (!isAuth && e.daily && p?.n === "gemini") {
     const reportedModels = new Set<string>();
@@ -699,6 +733,20 @@ function getCooldownEntry(key: string, model = "", now = Date.now()) {
   if (authEntry) {
     if (getCooldownUntil(authEntry) > now) return authEntry;
     keyCooldown.delete(authCk);
+  }
+  const proj429Ck = coolKeyId(key, "__PROJ429__");
+  const proj429Entry = keyCooldown.get(proj429Ck);
+  if (proj429Entry) {
+    if (getCooldownUntil(proj429Entry) > now) return proj429Entry;
+    keyCooldown.delete(proj429Ck);
+  }
+  const projNum = geminiKeyProject.get(key);
+  if (projNum) {
+    const projEntry = geminiProjectCooldown.get(projNum);
+    if (projEntry) {
+      if (projEntry.until > now) return projEntry;
+      geminiProjectCooldown.delete(projNum);
+    }
   }
   const ck = coolKeyId(key, model);
   const entry = keyCooldown.get(ck);
