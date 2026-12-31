@@ -241,30 +241,117 @@ export function createStabilityController(ctx: StabilityContext) {
   let maxRecentLoopLagAt = 0;
   let loopMonitorTimer: ReturnType<typeof setInterval> | null = null;
 
+  let _opSeq = 1;
+  const activeOps = new Map<number, { label: string; startedAt: number }>();
+  let lastOp: { label: string; durationMs: number; endedAt: number } = { label: "", durationMs: 0, endedAt: 0 };
+  let lastSlowOp: { label: string; durationMs: number; endedAt: number } = { label: "", durationMs: 0, endedAt: 0 };
+  let lastLagSnapshot: { lagMs: number; at: number; activeLabel: string; lastLabel: string } = {
+    lagMs: 0,
+    at: 0,
+    activeLabel: "",
+    lastLabel: "",
+  };
+  let lastLagWarnAt = 0;
+
+  function formatActiveOpsSummary(now = Date.now()): string {
+    if (!activeOps.size) return "";
+    const list: Array<{ label: string; age: number }> = [];
+    for (const op of activeOps.values()) {
+      list.push({ label: op.label, age: Math.max(0, now - op.startedAt) });
+    }
+    list.sort((a, b) => b.age - a.age);
+    return list
+      .slice(0, 3)
+      .map((x) => `${x.label}(${x.age}мс)`)
+      .join(", ");
+  }
+
+  function beginTrackedOp(label: string): number {
+    if (!label) return 0;
+    const id = _opSeq++;
+    if (activeOps.size >= 40) {
+      const oldestKey = activeOps.keys().next().value;
+      if (oldestKey !== undefined) activeOps.delete(oldestKey);
+    }
+    activeOps.set(id, { label: String(label).slice(0, 64), startedAt: Date.now() });
+    return id;
+  }
+
+  function endTrackedOp(token: number): void {
+    if (!token) return;
+    const op = activeOps.get(token);
+    if (!op) return;
+    activeOps.delete(token);
+    const now = Date.now();
+    const durationMs = Math.max(0, now - op.startedAt);
+    lastOp = { label: op.label, durationMs, endedAt: now };
+    if (durationMs >= 250 || op.label.startsWith("syncState") || op.label.startsWith("backup:")) {
+      lastSlowOp = { label: op.label, durationMs, endedAt: now };
+    }
+  }
+
+  function trackOp<T>(label: string, fn: () => T): T {
+    const tok = beginTrackedOp(label);
+    try {
+      const res: any = fn();
+      if (res && typeof res.then === "function") {
+        return res.finally(() => endTrackedOp(tok)) as T;
+      }
+      endTrackedOp(tok);
+      return res;
+    } catch (e) {
+      endTrackedOp(tok);
+      throw e;
+    }
+  }
+
   function sampleLoopLag() {
     const now = Date.now();
     const lag = Math.max(0, now - lastLoopTickAt - 1000);
     lastLoopTickAt = now;
     lastLoopLagMs = lag;
+    if (lag >= 500) {
+      const act = formatActiveOpsSummary(now);
+      const recent = lastSlowOp.label && now - lastSlowOp.endedAt <= 15_000
+        ? `${lastSlowOp.label}(${lastSlowOp.durationMs}мс)`
+        : (lastOp.label && now - lastOp.endedAt <= 15_000 ? `${lastOp.label}(${lastOp.durationMs}мс)` : "");
+      if (lag >= lastLagSnapshot.lagMs || now - lastLagSnapshot.at > 30_000) {
+        lastLagSnapshot = { lagMs: Math.round(lag), at: now, activeLabel: act, lastLabel: recent };
+      }
+      if (lag >= 2000 && now - lastLagWarnAt >= 5000) {
+        lastLagWarnAt = now;
+        const mem = process.memoryUsage();
+        console.warn(
+          `[EventLoopLag] ${Math.round(lag)}ms heap=${Math.round(mem.heapUsed / 1048576)}MB rss=${Math.round(mem.rss / 1048576)}MB active=${act || "-"} last=${recent || "-"}`
+        );
+      }
+    }
     if (lag >= maxRecentLoopLagMs || now - maxRecentLoopLagAt > 30_000) {
       maxRecentLoopLagMs = lag;
       maxRecentLoopLagAt = now;
     }
   }
 
-  function getRuntimeDiag(): Record<string, number> {
+  function getRuntimeDiag(): Record<string, any> {
     const mem = process.memoryUsage();
     const now = Date.now();
     const liveLag = loopMonitorTimer ? Math.max(0, now - lastLoopTickAt - 1000) : 0;
     const recentLag = now - maxRecentLoopLagAt <= 30_000 ? maxRecentLoopLagMs : 0;
     const loopLagMs = Math.max(lastLoopLagMs, recentLag, liveLag);
     const poolStats = ctx.getPgPoolStats?.();
-    return {
+    const out: Record<string, any> = {
       evLoopLagMs: Math.round(loopLagMs),
       heapMb: Math.round(mem.heapUsed / 1048576),
       rssMb: Math.round(mem.rss / 1048576),
       ...(poolStats ? { pgTotal: poolStats.total, pgIdle: poolStats.idle, pgWaiting: poolStats.waiting } : {}),
     };
+    const act = formatActiveOpsSummary(now) || (now - lastLagSnapshot.at <= 30_000 ? lastLagSnapshot.activeLabel : "");
+    const recent = (lastSlowOp.label && now - lastSlowOp.endedAt <= 30_000)
+      ? `${lastSlowOp.label}(${lastSlowOp.durationMs}мс)`
+      : (now - lastLagSnapshot.at <= 30_000 ? lastLagSnapshot.lastLabel : "");
+    if (act && (loopLagMs >= 200 || activeOps.size > 0)) out.activeOp = act;
+    if (recent && loopLagMs >= 200) out.lastOp = recent;
+    return out;
   }
 
   const metrics = {
@@ -583,6 +670,8 @@ export function createStabilityController(ctx: StabilityContext) {
     if (det.evLoopLagMs !== undefined && Number(det.evLoopLagMs) >= 200) metaBits.push(`Loop: ${det.evLoopLagMs} мс`);
     if (det.heapMb !== undefined || det.rssMb !== undefined) metaBits.push(`RAM: ${det.heapMb ?? "?"}/${det.rssMb ?? "?"} МБ`);
     if (det.pgTotal !== undefined) metaBits.push(`PG: ${det.pgTotal}/${det.pgIdle ?? 0}/${det.pgWaiting ?? 0}`);
+    if (det.activeOp) metaBits.push(`Активно: ${det.activeOp}`);
+    if (det.lastOp) metaBits.push(`Посл.: ${det.lastOp}`);
     if (metaBits.length) lines.push(esc(metaBits.join(" · ")));
     const site = ctx.getSiteUrl?.();
     if (site) lines.push(`🛠 Админка: ${esc(site)}/#/admin`);
@@ -754,7 +843,17 @@ export function createStabilityController(ctx: StabilityContext) {
     if (isTgAuthPath) metrics.login.tgAuthAttempts++;
     metrics.api.requests++;
 
+    const opTok = beginTrackedOp(`HTTP ${req.method} ${req.path}`);
+    let opClosed = false;
+    const closeOp = () => {
+      if (opClosed) return;
+      opClosed = true;
+      endTrackedOp(opTok);
+    };
+    res.on("close", closeOp);
+
     res.on("finish", () => {
+      closeOp();
       const ms = Date.now() - start;
       const status = res.statusCode || 200;
       const st = getSettings();
@@ -858,7 +957,7 @@ export function createStabilityController(ctx: StabilityContext) {
     }
   }
 
-  function buildSnapshotPayload(opts: {
+  async function buildSnapshotPayload(opts: {
     id: string;
     createdAt: number;
     triggerType: BackupTriggerType;
@@ -881,19 +980,22 @@ export function createStabilityController(ctx: StabilityContext) {
     if (opts.includeMatches) {
       try {
         const mdir = ctx.getMatchesDir();
-        if (mdir && fs.existsSync(mdir)) {
-          const files = fs.readdirSync(mdir).filter((f) => f.endsWith(".json"));
-          for (const file of files) {
+        if (mdir) {
+          const files = (await fs.promises.readdir(mdir).catch(() => [] as string[])).filter((f) => f.endsWith(".json"));
+          for (let i = 0; i < files.length; i++) {
+            const file = files[i];
             const fp = safeResolveWithinDir(mdir, file);
             if (!fp) continue;
             try {
-              const parsed = JSON.parse(fs.readFileSync(fp, "utf8"));
+              const rawText = await fs.promises.readFile(fp, "utf8");
+              const parsed = JSON.parse(rawText);
               const mid = file.slice(0, -5);
               matchesObj[mid] = parsed;
               matchesCount++;
             } catch (err: any) {
               console.warn("[Stability] Skipping unreadable match file during backup:", err?.message || err);
             }
+            if ((i + 1) % 16 === 0) await new Promise<void>((r) => setImmediate(r));
           }
         }
       } catch (err: any) {
@@ -961,12 +1063,15 @@ export function createStabilityController(ctx: StabilityContext) {
     }
 
     const run = async (): Promise<BackupRecord | null> => {
+      const opTok = beginTrackedOp(`backup:${opts.triggerType}`);
+      try {
+      const tBak0 = Date.now();
       const stamp = new Date(now).toISOString().replace(/[:.]/g, "-").slice(0, 19);
       const rand = crypto.randomBytes(3).toString("hex");
       const id = `bak_${stamp}_${opts.triggerType}_${rand}`;
       const filename = `${id}.json.gz`;
 
-      const snapshotObj = buildSnapshotPayload({
+      const snapshotObj = await buildSnapshotPayload({
         id,
         createdAt: now,
         triggerType: opts.triggerType,
@@ -975,10 +1080,19 @@ export function createStabilityController(ctx: StabilityContext) {
       });
 
       await new Promise<void>((resolve) => setImmediate(resolve));
+      const tStr0 = Date.now();
       const jsonBuf = Buffer.from(JSON.stringify(snapshotObj), "utf8");
+      const strMs = Date.now() - tStr0;
+      if (strMs >= 300) {
+        console.warn(`[Stability] Slow backup JSON.stringify (${opts.triggerType}): ${strMs}ms (${Math.round(jsonBuf.length / 1024)}KB)`);
+      }
       const gzBuf = await new Promise<Buffer>((resolve, reject) => {
         zlib.gzip(jsonBuf, { level: 4 }, (err, out) => (err ? reject(err) : resolve(out)));
       });
+      const totalPrepMs = Date.now() - tBak0;
+      if (totalPrepMs >= 1000) {
+        console.warn(`[Stability] Backup prep (${opts.triggerType}) took ${totalPrepMs}ms`);
+      }
 
       let storedOnDisk = false;
       const targetPath = safeResolveWithinDir(backupsDir, filename);
@@ -1031,6 +1145,9 @@ export function createStabilityController(ctx: StabilityContext) {
       saveDiskBackupsIndex();
       await pruneBackupsIfNeeded();
       return rec;
+      } finally {
+        endTrackedOp(opTok);
+      }
     };
 
     const p = run().finally(() => {
@@ -1644,5 +1761,8 @@ export function createStabilityController(ctx: StabilityContext) {
     stopWatchdog,
     getOpenCounts,
     getLastBackupAt: () => backupsIndex[0]?.createdAt || 0,
+    beginTrackedOp,
+    endTrackedOp,
+    trackOp,
   };
 }

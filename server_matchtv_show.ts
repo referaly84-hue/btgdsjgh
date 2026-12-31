@@ -1532,9 +1532,15 @@ export function createMatchTvController(ctx: MatchTvShowContext) {
 
     const out: Array<MatchTvPlayedRoundMeta & { rawFixtures: any[] }> = [];
     for (const [rk, rawList] of doneGroups.entries()) {
+      const motScore = new Map<string, number>();
+      if (ctx.getMatchOfTheTourInfo) {
+        for (const f of rawList) {
+          if (f?.id) motScore.set(f.id, ctx.getMatchOfTheTourInfo(f)?.isMatchOfTheTour ? 1 : 0);
+        }
+      }
       const sorted = [...rawList].sort(
         (a, b) =>
-          ((ctx.getMatchOfTheTourInfo?.(b)?.isMatchOfTheTour ? 1 : 0) - (ctx.getMatchOfTheTourInfo?.(a)?.isMatchOfTheTour ? 1 : 0)) ||
+          ((motScore.get(b?.id) || 0) - (motScore.get(a?.id) || 0)) ||
           (b.derby ? 1 : 0) - (a.derby ? 1 : 0) ||
           String(b.realDate || b.date || "").localeCompare(String(a.realDate || a.date || "")) ||
           String(a.realTime || a.time || "").localeCompare(String(b.realTime || b.time || ""))
@@ -4449,15 +4455,11 @@ ${JSON.stringify(spec5.contextObj)}
     }
 
     const dayCfg = getProgramConfig("daytime");
-    const doubleInfo = detectDoubleRoundDay(targetDate);
-    const dayDue =
-      dayCfg.enabled &&
-      dayCfg.triggerMode !== "disabled" &&
-      nowHHMM >= dayCfg.scheduleTime &&
-      (dayCfg.triggerMode === "fixed_time" || doubleInfo.isDoubleRoundDay);
-    if (!force && dayDue) {
+    if (!force && dayCfg.enabled && dayCfg.triggerMode !== "disabled" && nowHHMM >= dayCfg.scheduleTime) {
       const existingDayEp = store.episodes.find((e) => e.dateStr === targetDate && e.slotType === "daytime");
       if (store.lastProgramDates.daytime.posterDate !== targetDate && store.lastDaytimePosterDate !== targetDate && !existingDayEp) {
+        const dayDue = dayCfg.triggerMode === "fixed_time" || detectDoubleRoundDay(targetDate).isDoubleRoundDay;
+        if (dayDue) {
         const reviewedKeys = getReviewedRoundKeys();
         const allPlayed = listPlayedRounds();
         const anchorDate = allPlayed[0]?.latestDate || "";
@@ -4491,6 +4493,7 @@ ${JSON.stringify(spec5.contextObj)}
           }
           ctx.save();
           return { ok: true, stage: shouldAirNow ? "show_daytime" : "poster_daytime", episode: dayEp };
+        }
         }
       }
     }

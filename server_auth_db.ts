@@ -999,7 +999,13 @@ async function syncState(
   let ups = 0, dels = 0;
   for (let i = 0; i < tableList.length; i++) {
     const table2 = tableList[i];
-    const diff = await diffTableAsync(db2, table2, force, table2 === "kv" ? kvKeysFilter : null);
+    const diffTok = __srvCtx.stabilityCtrl?.beginTrackedOp?.(`syncState:diff:${table2}`) || 0;
+    let diff: any = null;
+    try {
+      diff = await diffTableAsync(db2, table2, force, table2 === "kv" ? kvKeysFilter : null);
+    } finally {
+      if (diffTok) __srvCtx.stabilityCtrl?.endTrackedOp?.(diffTok);
+    }
     if (!diff) continue;
     allDiffs.push(diff);
     if (diff.up.length || diff.del.length) {
@@ -1062,7 +1068,9 @@ async function syncState(
   await acquireSyncTxSlot();
   try {
     for (const d of changed) {
+      const txTok = __srvCtx.stabilityCtrl?.beginTrackedOp?.(`syncState:tx:${d.table}`) || 0;
       let lastErr: any = null;
+      try {
       for (let attempt = 0; attempt < 2; attempt++) {
         let c: any = null;
         let txErr: any = null;
@@ -1117,6 +1125,9 @@ async function syncState(
       }
       committedTables.add(d.table);
       applyDiffToLastSynced(d);
+      } finally {
+        if (txTok) __srvCtx.stabilityCtrl?.endTrackedOp?.(txTok);
+      }
     }
   } finally {
     releaseSyncTxSlot();

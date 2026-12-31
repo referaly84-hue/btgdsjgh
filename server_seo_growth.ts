@@ -38,6 +38,8 @@ export interface GrowthRouteHelpers {
 const OG_CACHE_MAX = 160;
 const ogCache = new Map<string, { at: number; buf: Buffer }>();
 const OG_CACHE_TTL_MS = 10 * 60 * 1000;
+const ogInFlight = new Map<string, Promise<Buffer | null>>();
+let _ogRenderChain: Promise<void> = Promise.resolve();
 
 let _resvgMod: any = null;
 async function loadResvg() {
@@ -152,22 +154,45 @@ async function renderOgCardPng(opts: {
   <text x="1128" y="592" font-family="Liberation Sans" font-size="22" fill="#cfe3d6" text-anchor="end">${escSvg(opts.footerRight)}</text>
 </svg>`;
 
-    const resvg = new Resvg(svg, {
-      font: {
-        fontFiles,
-        loadSystemFonts: fontFiles.length === 0,
-        defaultFontFamily: "Liberation Sans",
-      },
-      fitTo: { mode: "width", value: 1200 },
-    });
-    const pngBuffer = Buffer.from(resvg.render().asPng());
+    const existingInflight = ogInFlight.get(opts.cacheKey);
+    if (existingInflight) return await existingInflight;
 
-    if (ogCache.size >= OG_CACHE_MAX) {
-      const oldestKey = ogCache.keys().next().value;
-      if (oldestKey) ogCache.delete(oldestKey);
-    }
-    ogCache.set(opts.cacheKey, { at: Date.now(), buf: pngBuffer });
-    return pngBuffer;
+    const task = new Promise<Buffer | null>((resolve) => {
+      const run = async () => {
+        try {
+          const hit2 = ogCache.get(opts.cacheKey);
+          if (hit2 && Date.now() - hit2.at < OG_CACHE_TTL_MS) {
+            resolve(hit2.buf);
+            return;
+          }
+          await new Promise<void>((r) => setImmediate(r));
+          const resvg = new Resvg(svg, {
+            font: {
+              fontFiles,
+              loadSystemFonts: fontFiles.length === 0,
+              defaultFontFamily: "Liberation Sans",
+            },
+            fitTo: { mode: "width", value: 1200 },
+          });
+          const pngBuffer = Buffer.from(resvg.render().asPng());
+          await new Promise<void>((r) => setImmediate(r));
+          if (ogCache.size >= OG_CACHE_MAX) {
+            const oldestKey = ogCache.keys().next().value;
+            if (oldestKey) ogCache.delete(oldestKey);
+          }
+          ogCache.set(opts.cacheKey, { at: Date.now(), buf: pngBuffer });
+          resolve(pngBuffer);
+        } catch (err) {
+          console.error("[OG PNG render error]", err);
+          resolve(null);
+        }
+      };
+      _ogRenderChain = _ogRenderChain.then(run, run);
+    }).finally(() => {
+      ogInFlight.delete(opts.cacheKey);
+    });
+    ogInFlight.set(opts.cacheKey, task);
+    return await task;
   } catch (err) {
     console.error("[OG PNG render error]", err);
     return null;

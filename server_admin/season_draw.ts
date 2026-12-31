@@ -163,12 +163,26 @@ function getSeasonBreakWindows(season = __srvCtx.S()) {
     }
   };
 }
+let _seasonBreakMemo: { key: string; at: number; val: any } | null = null;
 function getSeasonBreakState(opts: { includeRounds?: boolean } = {}) {
   const sb = ensureSeasonBreakSettings();
   const season = __srvCtx.S();
-  const windows = getSeasonBreakWindows(season);
+  const allFx = __srvCtx.db.fixtures || [];
+  let doneCnt = 0;
+  let liveCnt = 0;
+  for (let i = 0; i < allFx.length; i++) {
+    const f = allFx[i];
+    if (!f) continue;
+    if (f.status === "done") doneCnt++;
+    else if (f.status === "live") liveCnt++;
+  }
   const currentGameDate = __srvCtx.getCurrentGameDate(season);
-  const rplFx = (__srvCtx.db.fixtures || []).filter((f: any) => f && f.comp === "rpl" && (!f.season || f.season === season) && !f.tech);
+  const memoKey = `${season}|${allFx.length}|${doneCnt}|${liveCnt}|${currentGameDate}|${sb.active ? 1 : 0}|${sb.type || ""}|${sb.startDate || ""}|${sb.endDate || ""}|${sb.startedBy || ""}|${sb.autoStart === false ? 0 : 1}|${sb.eventId || ""}|${sb.winterConfig.enabled ? 1 : 0}:${sb.winterConfig.afterRound}:${sb.winterConfig.durationDays}|${sb.summerConfig.enabled ? 1 : 0}:${sb.summerConfig.afterRound}:${sb.summerConfig.durationDays}`;
+  if (!opts.includeRounds && _seasonBreakMemo && _seasonBreakMemo.key === memoKey && Date.now() - _seasonBreakMemo.at < 10_000) {
+    return _seasonBreakMemo.val;
+  }
+  const windows = getSeasonBreakWindows(season);
+  const rplFx = allFx.filter((f: any) => f && f.comp === "rpl" && (!f.season || f.season === season) && !f.tech);
   const wAfter = sb.winterConfig.afterRound;
   const sAfter = sb.summerConfig.afterRound;
 
@@ -183,7 +197,7 @@ function getSeasonBreakState(opts: { includeRounds?: boolean } = {}) {
   const sNextStarted = sAfterFx.some((f: any) => f.status === "done" || f.status === "live");
 
   const fullRplDone = rplFx.filter((f: any) => f.status === "done").length;
-  const nextOfficialFx = (__srvCtx.db.fixtures || [])
+  const nextOfficialFx = allFx
     .filter((f: any) => f && (!f.season || f.season === season) && f.status === "scheduled" && ["rpl", "cup", "supercup", "playoff", "playoff_rpl_fnl"].includes(String(f.comp || "")))
     .sort((a: any, b: any) => String(a.gameDate || a.date || "").localeCompare(String(b.gameDate || b.date || "")))[0] || null;
 
@@ -192,7 +206,7 @@ function getSeasonBreakState(opts: { includeRounds?: boolean } = {}) {
   const winterReady = sb.winterConfig.enabled && wUpToFx.length > 0 && wUpToDone >= wUpToFx.length && !wNextStarted;
   const hasUnfinishedPostSeason =
     sAfter >= 30 &&
-    (__srvCtx.db.fixtures || []).some(
+    allFx.some(
       (f: any) =>
         f &&
         (!f.season || f.season === season) &&
@@ -226,7 +240,7 @@ function getSeasonBreakState(opts: { includeRounds?: boolean } = {}) {
     }
   }
 
-  return {
+  const result = {
     active: !!sb.active && !!activeType,
     type: activeType,
     season: sb.season || season,
@@ -262,6 +276,10 @@ function getSeasonBreakState(opts: { includeRounds?: boolean } = {}) {
     nextOfficialDate: nextOfficialFx ? String(nextOfficialFx.gameDate || nextOfficialFx.date || "") : "",
     nextOfficialLabel: nextOfficialFx ? String(nextOfficialFx.label || __srvCtx.compOf(nextOfficialFx.comp)?.name || "") : ""
   };
+  if (!opts.includeRounds) {
+    _seasonBreakMemo = { key: memoKey, at: Date.now(), val: result };
+  }
+  return result;
 }
 function startOfficialSeasonBreak(typeRaw: string, opts: any = {}) {
   const type: "winter" | "summer" = typeRaw === "summer" ? "summer" : "winter";

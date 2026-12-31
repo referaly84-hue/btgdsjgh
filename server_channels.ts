@@ -612,7 +612,7 @@ export function createChannelsController(ctx: ChannelsServerContext) {
         const rasterBuf = resolved.isSvg ? await renderSvgToPngBuffer(resolved.buf.toString("utf8"), 128) : resolved.buf;
         const pngBuf = await sharp(rasterBuf)
           .resize(128, 128, { fit: "contain", background: { r: 0, g: 0, b: 0, alpha: 0 } })
-          .png({ compressionLevel: 9 })
+          .png({ compressionLevel: 4 })
           .toBuffer();
         const uri = `data:image/png;base64,${pngBuf.toString("base64")}`;
         setLogoDataCache(cacheKey, uri);

@@ -401,9 +401,9 @@ const BASE_APP_VERSION = (() => {
   try {
     const pkgPath = path3.resolve(path3.dirname(fileURLToPath(import.meta.url)), "package.json");
     const pkg = JSON.parse(fs3.readFileSync(pkgPath, "utf8"));
-    return String(pkg?.version || "1.1.8");
+    return String(pkg?.version || "1.1.9");
   } catch {
-    return "1.1.8";
+    return "1.1.9";
   }
 })();
 
@@ -1340,6 +1340,8 @@ __srvCtx.invalidateAgg();
 const DEFAULT_AI_LEAD_SEC = 360;
 
 function runAutoStartTick() {
+  const opTok = stabilityCtrl?.beginTrackedOp?.("tick:autoStart") || 0;
+  try {
   try {
     __srvCtx.reclaimStaleMatches?.();
   } catch (e: any) {
@@ -1472,6 +1474,9 @@ function runAutoStartTick() {
     __srvCtx.enqueue(f.id, false, false);
   }
   if (fixturesChanged) __srvCtx.save("fixtures");
+  } finally {
+    if (opTok) stabilityCtrl?.endTrackedOp?.(opTok);
+  }
 }
 
 function getPreMatchAlertsCtx(): PreMatchAlertsContext {
@@ -1514,10 +1519,13 @@ function getPreMatchAlertsCtx(): PreMatchAlertsContext {
 }
 
 function checkPreMatchTgAlertsTick() {
+  const opTok = stabilityCtrl?.beginTrackedOp?.("tick:preMatchAlerts") || 0;
   try {
     scanPreMatchTgAlerts(getPreMatchAlertsCtx());
   } catch (e: any) {
     console.error("prematch tg alerts:", e?.message || e);
+  } finally {
+    if (opTok) stabilityCtrl?.endTrackedOp?.(opTok);
   }
 }
 
@@ -1525,6 +1533,7 @@ const DB_INTEGRITY_INITIAL_DELAY_MS = 60 * 1000;
 const DB_INTEGRITY_INTERVAL_MS = 30 * 60 * 1000;
 
 function runPeriodicDbIntegrityWatchdog() {
+  const opTok = stabilityCtrl?.beginTrackedOp?.("tick:dbIntegrity") || 0;
   try {
     if (!db || db._wipedEmpty || !Array.isArray(db.teams) || db.teams.length === 0) return;
     const res = runDbIntegrityAudit(__srvCtx);
@@ -1546,6 +1555,8 @@ function runPeriodicDbIntegrityWatchdog() {
     });
   } catch (e: any) {
     console.error("db integrity watchdog:", e?.message || e);
+  } finally {
+    if (opTok) stabilityCtrl?.endTrackedOp?.(opTok);
   }
 }
 
@@ -1602,8 +1613,8 @@ async function startBackgroundWorkers() {
   scheduleWorkerInterval(runDailySyncTick, 36e5);
   scheduleWorkerTimeout(runAutoStartTick, 2e3);
   scheduleWorkerInterval(runAutoStartTick, 3e3);
-  scheduleWorkerTimeout(__srvCtx.checkMidnightScheduleTick, 3e3);
-  scheduleWorkerInterval(__srvCtx.checkMidnightScheduleTick, 2e4);
+  scheduleWorkerTimeout(() => { stabilityCtrl?.trackOp?.("tick:midnight", () => __srvCtx.checkMidnightScheduleTick()); }, 3e3);
+  scheduleWorkerInterval(() => { stabilityCtrl?.trackOp?.("tick:midnight", () => __srvCtx.checkMidnightScheduleTick()); }, 2e4);
   scheduleWorkerTimeout(checkPreMatchTgAlertsTick, 6e3);
   scheduleWorkerInterval(checkPreMatchTgAlertsTick, PREMATCH_ALERT_CHECK_INTERVAL_MS);
   scheduleWorkerTimeout(runPeriodicDbIntegrityWatchdog, DB_INTEGRITY_INITIAL_DELAY_MS);
