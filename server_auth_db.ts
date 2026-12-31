@@ -1545,15 +1545,67 @@ async function pgLoadAiHistory(limit = 50) {
   const r = await q(`SELECT data FROM ai_history ORDER BY ts DESC LIMIT $1`, [Math.max(1, Math.min(100, limit))]);
   return r.rows.map((row: any) => row.data);
 }
+var _aiHistoryQueue: Array<{ item: any; maxKeep: number }> = [];
+var _aiHistoryFlushing = false;
+var _aiHistoryWritesSincePrune = 0;
+var _aiHistoryLastPruneAt = 0;
+var _aiHistoryLastErrLogAt = 0;
+function compactAiHistoryForPg(item: any) {
+  const cap = (v: any, n: number) => {
+    const s = String(v ?? "");
+    return s.length > n ? s.slice(0, n) + "…[truncated]" : s;
+  };
+  return {
+    ...item,
+    userPrompt: cap(item?.userPrompt, 32000),
+    systemPrompt: cap(item?.systemPrompt, 32000),
+    response: cap(item?.response, 32000),
+    err: item?.err ? cap(item.err, 4000) : null
+  };
+}
+async function flushAiHistoryQueue() {
+  if (_aiHistoryFlushing) return;
+  _aiHistoryFlushing = true;
+  try {
+    while (_aiHistoryQueue.length && pgActive) {
+      const next = _aiHistoryQueue.shift()!;
+      // Protect critical match/login/admin queries if the pool is already saturated.
+      if (pool && Number(pool.waitingCount || 0) > 2) continue;
+      const item = compactAiHistoryForPg(next.item);
+      const ts = Number(item.ts) || Date.now();
+      const maxKeep = Math.max(10, Math.min(100, Number(next.maxKeep) || 50));
+      const sql = `INSERT INTO ai_history (id, ts, data) VALUES ($1, $2, $3::jsonb) ON CONFLICT (id) DO UPDATE SET ts = EXCLUDED.ts, data = EXCLUDED.data`;
+      const values = [String(item.id), ts, jstr(item)];
+      await (pool?.query ? pool.query({ text: sql, values, query_timeout: 5000 }) : q(sql, values));
+      _aiHistoryWritesSincePrune++;
+      const now = Date.now();
+      const shouldPrune = _aiHistoryWritesSincePrune >= 10 || now - _aiHistoryLastPruneAt >= 60_000;
+      if (shouldPrune && (!pool || Number(pool.waitingCount || 0) === 0)) {
+        _aiHistoryWritesSincePrune = 0;
+        _aiHistoryLastPruneAt = now;
+        const pruneSql = `DELETE FROM ai_history WHERE id IN (SELECT id FROM ai_history ORDER BY ts DESC OFFSET $1 LIMIT 200)`;
+        await (pool?.query ? pool.query({ text: pruneSql, values: [maxKeep], query_timeout: 5000 }) : q(pruneSql, [maxKeep]));
+      }
+    }
+  } catch (e: any) {
+    if (isPgConnectionOrTimeoutError(e)) _aiHistoryQueue.length = 0;
+    const now = Date.now();
+    if (now - _aiHistoryLastErrLogAt >= 15_000) {
+      _aiHistoryLastErrLogAt = now;
+      console.error("PostgreSQL: запись ai_history:", e?.message || e);
+    }
+  } finally {
+    _aiHistoryFlushing = false;
+    if (_aiHistoryQueue.length && pgActive && (!pool || Number(pool.waitingCount || 0) <= 2)) {
+      setTimeout(() => void flushAiHistoryQueue(), 2000).unref?.();
+    }
+  }
+}
 function pgSaveAiHistoryItem(item: any, maxKeep = 50) {
   if (!pgActive || !item?.id) return;
-  const ts = Number(item.ts) || Date.now();
-  q(
-    `INSERT INTO ai_history (id, ts, data) VALUES ($1, $2, $3::jsonb) ON CONFLICT (id) DO UPDATE SET ts = EXCLUDED.ts, data = EXCLUDED.data`,
-    [String(item.id), ts, jstr(item)]
-  )
-    .then(() => q(`DELETE FROM ai_history WHERE id NOT IN (SELECT id FROM ai_history ORDER BY ts DESC LIMIT $1)`, [maxKeep]))
-    .catch((e: any) => console.error("PostgreSQL: запись ai_history:", e?.message || e));
+  if (_aiHistoryQueue.length >= 20) _aiHistoryQueue.shift();
+  _aiHistoryQueue.push({ item, maxKeep });
+  void flushAiHistoryQueue();
 }
 async function pgClearAiHistory() {
   if (!pgActive) return;

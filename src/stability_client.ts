@@ -36,9 +36,18 @@ declare global {
 const recentSentMap = new Map<string, number>();
 const sentTimestamps: number[] = [];
 const MAX_REPORTS_PER_MIN = 8;
-let subTab: "incidents" | "backups" | "alerts" = "incidents";
+let subTab: "incidents" | "server" | "backups" | "alerts" = "incidents";
 let filterStatus: "active" | "all" | "resolved" = "active";
 let filterSource: "all" | "auth" | "frontend" | "backend" | "database" | "watchdog" = "all";
+let serverAutoRefresh = false;
+let serverAutoTimer: ReturnType<typeof setTimeout> | null = null;
+
+function stopServerAutoRefresh() {
+  if (serverAutoTimer) {
+    clearTimeout(serverAutoTimer);
+    serverAutoTimer = null;
+  }
+}
 
 function getAppVersion(): string {
   try {
@@ -203,18 +212,74 @@ function fmtTime(ts: number): string {
 
 function fmtSize(bytes: number): string {
   const n = Number(bytes || 0);
-  if (n < 1024) return `${n} Б`;
+  if (n < 1024) return `${Math.round(n)} Б`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
-  return `${(n / (1024 * 1024)).toFixed(2)} МБ`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} МБ`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} ГБ`;
 }
 
 function fmtDuration(sec: number): string {
   const s = Math.max(0, Math.round(sec || 0));
-  const h = Math.floor(s / 3600);
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
   const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d} д ${h} ч ${m} м`;
   if (h > 0) return `${h} ч ${m} м`;
   if (m > 0) return `${m} м`;
   return `${s} с`;
+}
+
+function pctColor(pct: number): string {
+  if (pct >= 85) return "#dc2626";
+  if (pct >= 65) return "#d97706";
+  return "#16a34a";
+}
+
+function renderBar(pctRaw: number, labelLeft: string, labelRight: string): string {
+  const pct = Math.max(0, Math.min(100, Number(pctRaw) || 0));
+  const col = pctColor(pct);
+  return `
+    <div style="margin-top:6px">
+      <div class="row sp small" style="margin-bottom:3px;gap:6px">
+        <span style="color:#334155;font-weight:600">${labelLeft}</span>
+        <span style="color:${col};font-weight:700">${labelRight} (${pct.toFixed(1)}%)</span>
+      </div>
+      <div style="height:8px;background:#e2e8f0;border-radius:99px;overflow:hidden">
+        <div style="height:100%;width:${pct.toFixed(1)}%;background:${col};border-radius:99px;transition:width .25s ease"></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSparkline(values: number[], color: string, unit: string, maxOverride?: number): string {
+  if (!values.length) {
+    return `<div class="small muted" style="padding:10px 0">История накапливается (обновляется каждые 5 сек)…</div>`;
+  }
+  const w = 260;
+  const h = 44;
+  const maxV = Math.max(maxOverride || 0, ...values, 1);
+  const minV = Math.min(...values);
+  const lastV = values[values.length - 1];
+  const step = values.length > 1 ? w / (values.length - 1) : w;
+  const pts = values
+    .map((v, i) => {
+      const x = +(i * step).toFixed(1);
+      const y = +(h - 4 - ((v / maxV) * (h - 8))).toFixed(1);
+      return `${x},${y}`;
+    })
+    .join(" ");
+  const area = `0,${h} ${pts} ${w},${h}`;
+  return `
+    <svg viewBox="0 0 ${w} ${h}" style="width:100%;height:46px;display:block;margin-top:4px;overflow:visible">
+      <polygon points="${area}" fill="${color}" fill-opacity="0.12"></polygon>
+      <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"></polyline>
+    </svg>
+    <div class="row sp small muted" style="margin-top:2px;font-variant-numeric:tabular-nums">
+      <span>Мин: ${minV}${unit}</span>
+      <span>Макс: ${Math.max(...values)}${unit}</span>
+      <span style="color:${color};font-weight:700">Сейчас: ${lastV}${unit}</span>
+    </div>
+  `;
 }
 
 function ensureCss() {
@@ -241,6 +306,10 @@ function ensureCss() {
     .stb-b-ok{background:#dcfce7;color:#166534;border-color:#86efac}
     .stb-b-src{background:#f1f5f9;color:#334155;border-color:#cbd5e1}
     .stb-pre{margin-top:8px;padding:8px 10px;background:#0f172a;color:#e2e8f0;border-radius:8px;font:11.5px/1.4 ui-monospace,Consolas,monospace;overflow-x:auto;white-space:pre-wrap;word-break:break-word}
+    .stb-srv-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:12px;margin-bottom:12px}
+    .stb-srv-kv{display:grid;grid-template-columns:1fr auto;gap:5px 12px;font-size:12.5px;margin-top:8px}
+    .stb-srv-kv .k{color:var(--muted,#64748b)}
+    .stb-srv-kv .v{font-weight:700;color:var(--ink,#0f172a);text-align:right;font-variant-numeric:tabular-nums}
   `;
   document.head.appendChild(st);
 }
@@ -270,9 +339,24 @@ async function renderAdminStabilityTab(
   const { api, act, e, toast, getToken } = helpers;
   setHtml(ab, '<div class="panel">Загрузка данных мониторинга и автобэкапов…</div>');
 
+  stopServerAutoRefresh();
   let data: any = null;
+  let serverData: any = null;
+  let serverErr = "";
   try {
-    data = await api("/admin/stability/overview");
+    if (subTab === "server") {
+      const [ovRes, srvRes] = await Promise.all([
+        api("/admin/stability/overview"),
+        api("/admin/stability/server-metrics").catch((err: any) => {
+          serverErr = String(err?.message || err);
+          return null;
+        }),
+      ]);
+      data = ovRes;
+      serverData = srvRes;
+    } else {
+      data = await api("/admin/stability/overview");
+    }
   } catch (err: any) {
     setHtml(ab, `<div class="panel" style="color:#b91c1c">Ошибка загрузки модуля стабильности: ${e(err?.message || err)}</div>`);
     return;
@@ -298,6 +382,7 @@ async function renderAdminStabilityTab(
   });
 
   const lastBackup = allBackups[0];
+  const srvSum = data.serverSummary || null;
 
   const kpiHtml = `
     <div class="stb-kpi-grid">
@@ -307,6 +392,13 @@ async function renderAdminStabilityTab(
           ${counts.open}${counts.critical > 0 ? ` <span style="font-size:13px">(🚨 ${counts.critical})</span>` : ""}
         </div>
         <div class="stb-kpi-sub">Аптайм: ${fmtDuration(m.uptimeSec)} · 5xx: ${apiM.errors5xx || 0} · Медл. API: ${apiM.slowRequests || 0}</div>
+      </div>
+      <div class="stb-kpi" style="${srvSum && (srvSum.loopLagMs >= 1000 || srvSum.sysCpuPct >= 85 || srvSum.sysRamUsedPct >= 90) ? "border-color:#fca5a5;background:#fef2f2" : ""}">
+        <div class="stb-kpi-lbl">Нагрузка сервера</div>
+        <div class="stb-kpi-val" style="color:${srvSum ? pctColor(Math.max(srvSum.sysCpuPct || 0, srvSum.sysRamUsedPct || 0)) : "inherit"}">
+          ${srvSum ? `CPU ${srvSum.sysCpuPct}% · RAM ${srvSum.sysRamUsedPct}%` : "—"}
+        </div>
+        <div class="stb-kpi-sub">${srvSum ? `Node: ${srvSum.heapMb}/${srvSum.rssMb} МБ · Loop: ${srvSum.loopLagMs} мс · ${srvSum.cores} ядер` : "Откройте вкладку «Сервер»"}</div>
       </div>
       <div class="stb-kpi" style="${(loginM.hangs || 0) + (loginM.tgAuthHangs || 0) > 0 ? "border-color:#fdba74" : ""}">
         <div class="stb-kpi-lbl">Вход игроков (код + Telegram)</div>
@@ -324,6 +416,7 @@ async function renderAdminStabilityTab(
   const subtabsHtml = `
     <div class="stb-subtabs">
       <button type="button" class="btn ${subTab === "incidents" ? "" : "alt"} sm" data-stb-tab="incidents">🚨 Ошибки и зависания (${allIncidents.filter((x) => x.status !== "resolved").length})</button>
+      <button type="button" class="btn ${subTab === "server" ? "" : "alt"} sm" data-stb-tab="server">🖥 Сервер и ресурсы</button>
       <button type="button" class="btn ${subTab === "backups" ? "" : "alt"} sm" data-stb-tab="backups">💾 Автобэкапы и откат (${allBackups.length})</button>
       <button type="button" class="btn ${subTab === "alerts" ? "" : "alt"} sm" data-stb-tab="alerts">🔔 Алерты в Telegram и правила${deliv.targetsCount ? ` (🟢 ${deliv.targetsCount})` : " (⚠️ нет получателя)"}</button>
       <button type="button" class="btn alt sm" id="stb_refresh_btn" style="margin-left:auto">🔄 Обновить</button>
@@ -332,7 +425,157 @@ async function renderAdminStabilityTab(
 
   let bodyHtml = "";
 
-  if (subTab === "incidents") {
+  if (subTab === "server") {
+    if (serverErr || !serverData?.ok) {
+      bodyHtml = `<div class="panel" style="color:#b91c1c">Не удалось получить метрики сервера: ${e(serverErr || "пустой ответ")}</div>`;
+    } else {
+      const h = serverData.host || {};
+      const cpu = serverData.cpu || {};
+      const la = cpu.loadAvg || {};
+      const memSys = serverData.memory?.system || {};
+      const memCtr = serverData.memory?.container || null;
+      const memProc = serverData.memory?.process || {};
+      const disk = serverData.disk || null;
+      const eloop = serverData.eventLoop || {};
+      const appS = serverData.app || {};
+      const pg = serverData.postgres || {};
+      const pgPool = pg.pool || null;
+      const hist: any[] = Array.isArray(serverData.history) ? serverData.history : [];
+      const cpuHist = hist.map((x) => Number(x.sysCpu || 0));
+      const heapHist = hist.map((x) => Number(x.heapMb || 0));
+      const lagHist = hist.map((x) => Number(x.lagMs || 0));
+      const activeOps: any[] = Array.isArray(eloop.activeOps) ? eloop.activeOps : [];
+      const pgPoolUsed = pgPool ? Math.max(0, Number(pgPool.total || 0) - Number(pgPool.idle || 0)) : 0;
+      const pgPoolMax = Number(pgPool?.max || 13);
+      const pgPoolPct = pgPool ? Math.min(100, Math.round((Number(pgPool.total || 0) / Math.max(1, pgPoolMax)) * 1000) / 10) : 0;
+
+      bodyHtml = `
+        <div class="panel" style="margin-bottom:12px">
+          <div class="row sp" style="gap:10px;flex-wrap:wrap;align-items:center">
+            <div>
+              <b style="font-size:15px">🖥 Состояние сервера в реальном времени</b>
+              <div class="small muted">Снимок от ${fmtTime(serverData.now)} · ${e(h.hostname || "")} · ${e(h.type || h.platform || "")} ${e(h.release || "")} (${e(h.arch || "")})</div>
+            </div>
+            <label class="small" style="display:inline-flex;align-items:center;gap:6px;margin:0;cursor:pointer">
+              <input type="checkbox" id="stb_srv_auto" ${serverAutoRefresh ? "checked" : ""} style="width:auto"> Автообновление каждые 5 сек
+            </label>
+          </div>
+        </div>
+
+        <div class="stb-srv-grid">
+          <div class="panel">
+            <b style="font-size:14px">⚙️ Процессор (CPU)</b>
+            <div class="small muted" style="margin-top:2px">${e(cpu.model || "CPU")} · <b>${cpu.cores || 1}</b> ядер${cpu.speedMhz ? ` · ${cpu.speedMhz} МГц` : ""}</div>
+            ${renderBar(cpu.systemUsedPct || 0, "Загрузка системы", `${cpu.systemUsedPct ?? 0}%`)}
+            ${renderBar(cpu.processUsedPct || 0, "Процесс сайта (Node.js)", `${cpu.processSingleCorePct ?? 0}% (1 ядро)`)}
+            <div class="stb-srv-kv">
+              <span class="k">Load Average (1 / 5 / 15 мин)</span>
+              <span class="v">${la.m1 ?? 0} / ${la.m5 ?? 0} / ${la.m15 ?? 0}</span>
+              <span class="k">Load 1 мин относительно ядер</span>
+              <span class="v" style="color:${pctColor(la.m1Pct || 0)}">${la.m1Pct ?? 0}%</span>
+            </div>
+            <div style="margin-top:10px">
+              <div class="small muted">График CPU системы (последние ${Math.max(1, Math.round(hist.length * 5 / 60))} мин):</div>
+              ${renderSparkline(cpuHist, "#2563eb", "%", 100)}
+            </div>
+          </div>
+
+          <div class="panel">
+            <b style="font-size:14px">🧠 Оперативная память (RAM)</b>
+            ${renderBar(memSys.usedPct || 0, "ОЗУ сервера", `${fmtSize(memSys.used)} / ${fmtSize(memSys.total)}`)}
+            ${memCtr ? renderBar(memCtr.usedPct || 0, "Лимит контейнера (cgroup)", `${fmtSize(memCtr.used)} / ${fmtSize(memCtr.limit)}`) : ""}
+            ${renderBar(memProc.heapUsedPct || 0, "Куча V8 (Node.js Heap)", `${fmtSize(memProc.heapUsed)} / ${fmtSize(memProc.heapLimit)}`)}
+            <div class="stb-srv-kv">
+              <span class="k">Свободно на сервере</span>
+              <span class="v" style="color:#15803d">${fmtSize(memSys.free)}</span>
+              ${memCtr ? `<span class="k">Свободно в контейнере</span><span class="v">${fmtSize(memCtr.free)}</span>` : ""}
+              <span class="k">RSS процесса (всего занято сайтом)</span>
+              <span class="v">${fmtSize(memProc.rss)}</span>
+              <span class="k">Heap выделено / свободно</span>
+              <span class="v">${fmtSize(memProc.heapTotal)} / ${fmtSize(memProc.heapFree)}</span>
+              <span class="k">External / ArrayBuffers</span>
+              <span class="v">${fmtSize(memProc.external)} / ${fmtSize(memProc.arrayBuffers)}</span>
+            </div>
+            <div style="margin-top:10px">
+              <div class="small muted">График Node.js Heap (МБ):</div>
+              ${renderSparkline(heapHist, "#7c3aed", " МБ")}
+            </div>
+          </div>
+
+          <div class="panel">
+            <b style="font-size:14px">💽 Диск и хранилище</b>
+            ${disk
+              ? `${renderBar(disk.usedPct || 0, "Диск (данные и бэкапы)", `${fmtSize(disk.used)} / ${fmtSize(disk.total)}`)}
+                 <div class="stb-srv-kv">
+                   <span class="k">Всего места</span><span class="v">${fmtSize(disk.total)}</span>
+                   <span class="k">Занято</span><span class="v">${fmtSize(disk.used)}</span>
+                   <span class="k">Свободно</span><span class="v" style="color:#15803d">${fmtSize(disk.free)}</span>
+                   <span class="k">Размер всех бэкапов (${appS.backupsCount || 0})</span><span class="v">${fmtSize(appS.backupsBytes || 0)}</span>
+                 </div>`
+              : `<div class="small muted" style="margin-top:8px">Файловая система недоступна для statfs.</div>`
+            }
+            <hr style="border:0;border-top:1px solid var(--line,#e2e8f0);margin:12px 0">
+            <b style="font-size:14px">🗄 База данных (${pg.active ? "PostgreSQL" : "Память"})</b>
+            ${pgPool ? renderBar(pgPoolPct, "Пул соединений PG", `${pgPool.total}/${pgPoolMax} открыто`) : ""}
+            <div class="stb-srv-kv">
+              ${pgPool ? `<span class="k">Активных / простаивают / ждут</span><span class="v">${pgPoolUsed} / ${pgPool.idle || 0} / <span style="color:${(pgPool.waiting || 0) > 0 ? "#dc2626" : "inherit"}">${pgPool.waiting || 0}</span></span>` : ""}
+              ${pg.dbSizeBytes != null ? `<span class="k">Размер базы PostgreSQL</span><span class="v">${fmtSize(pg.dbSizeBytes)}</span>` : ""}
+              ${pg.activeConnections != null ? `<span class="k">Подключений к БД (pg_stat_activity)</span><span class="v">${pg.activeConnections}</span>` : ""}
+              <span class="k">Клубы / Игроки / Сессии</span><span class="v">${appS.teams || 0} / ${appS.players || 0} / ${appS.sessions || 0}</span>
+              <span class="k">Матчи (сыграно / live / всего)</span><span class="v">${appS.doneFixtures || 0} / ${appS.liveFixtures || 0} / ${appS.fixtures || 0}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="stb-srv-grid">
+          <div class="panel">
+            <b style="font-size:14px">⏱ Главный поток (Event Loop)</b>
+            <div class="stb-srv-kv">
+              <span class="k">Текущая задержка</span>
+              <span class="v" style="color:${(eloop.lastLagMs || 0) >= 1000 ? "#dc2626" : (eloop.lastLagMs || 0) >= 250 ? "#d97706" : "#15803d"}">${eloop.lastLagMs || 0} мс</span>
+              <span class="k">Пик за последние 30 сек</span>
+              <span class="v" style="color:${(eloop.maxRecentLagMs || 0) >= 1000 ? "#dc2626" : (eloop.maxRecentLagMs || 0) >= 250 ? "#d97706" : "#15803d"}">${eloop.maxRecentLagMs || 0} мс</span>
+              <span class="k">Последняя медленная операция</span>
+              <span class="v" style="max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${eloop.lastSlowOp ? `${e(eloop.lastSlowOp.label)} (${eloop.lastSlowOp.durationMs} мс)` : "—"}</span>
+              <span class="k">Последняя операция</span>
+              <span class="v" style="max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${eloop.lastOp ? `${e(eloop.lastOp.label)} (${eloop.lastOp.durationMs} мс)` : "—"}</span>
+            </div>
+            <div style="margin-top:10px">
+              <div class="small muted">График задержки Event Loop (мс):</div>
+              ${renderSparkline(lagHist, "#d97706", " мс", 50)}
+            </div>
+            ${eloop.lastLagSnapshot ? `
+              <div class="small" style="margin-top:8px;padding:7px 10px;background:#fef3c7;border:1px solid #fcd34d;border-radius:8px;color:#78350f">
+                Последний спайк <b>${eloop.lastLagSnapshot.lagMs} мс</b> (${fmtTime(eloop.lastLagSnapshot.at)})
+                ${eloop.lastLagSnapshot.activeLabel ? `<br>Активно: <code>${e(eloop.lastLagSnapshot.activeLabel)}</code>` : ""}
+                ${eloop.lastLagSnapshot.lastLabel ? `<br>Посл.: <code>${e(eloop.lastLagSnapshot.lastLabel)}</code>` : ""}
+              </div>
+            ` : ""}
+          </div>
+
+          <div class="panel">
+            <b style="font-size:14px">📡 Окружение и активные операции</b>
+            <div class="stb-srv-kv">
+              <span class="k">Версия приложения</span><span class="v">v${e(h.appVersion || "?")}</span>
+              <span class="k">Node.js / PID</span><span class="v">${e(h.nodeVersion || "?")} · PID ${h.pid || "?"}</span>
+              <span class="k">Аптайм процесса сайта</span><span class="v">${fmtDuration(h.processUptimeSec || 0)}</span>
+              <span class="k">Аптайм сервера (ОС)</span><span class="v">${fmtDuration(h.systemUptimeSec || 0)}</span>
+              <span class="k">Матчи (генерируется / в очереди)</span><span class="v">${appS.runningMatches || 0} / ${appS.queuedMatches || 0}</span>
+              <span class="k">Блокировка AI-ключей</span><span class="v" style="color:${appS.providersAuthBlocked ? "#dc2626" : "#15803d"}">${appS.providersAuthBlocked ? "Да" : "Нет"}</span>
+              <span class="k">Инциденты (откр. / всего)</span><span class="v">${appS.incidentsOpen || 0} / ${appS.incidentsTotal || 0}</span>
+            </div>
+            <div style="margin-top:10px">
+              <div class="small muted" style="margin-bottom:4px">Активные операции прямо сейчас (${activeOps.length}):</div>
+              ${activeOps.length
+                ? activeOps.map((op) => `<div class="row sp small" style="padding:3px 0;border-bottom:1px solid var(--line,#e2e8f0)"><code>${e(op.label)}</code><b>${op.ageMs} мс</b></div>`).join("")
+                : `<div class="small muted">Сервер простаивает, все задачи завершены.</div>`
+              }
+            </div>
+          </div>
+        </div>
+      `;
+    }
+  } else if (subTab === "incidents") {
     bodyHtml = `
       <div class="panel" style="margin-bottom:12px">
         <div class="row sp" style="gap:8px;flex-wrap:wrap">
@@ -541,7 +784,28 @@ async function renderAdminStabilityTab(
   const refreshBtn = ab.querySelector("#stb_refresh_btn") as HTMLButtonElement | null;
   if (refreshBtn) refreshBtn.onclick = () => void renderAdminStabilityTab(ab, _ov, re, helpers);
 
-  if (subTab === "incidents") {
+  if (subTab === "server") {
+    const autoChk = ab.querySelector("#stb_srv_auto") as HTMLInputElement | null;
+    const scheduleAuto = () => {
+      stopServerAutoRefresh();
+      if (!serverAutoRefresh || subTab !== "server" || !ab.isConnected) return;
+      serverAutoTimer = setTimeout(() => {
+        serverAutoTimer = null;
+        if (!serverAutoRefresh || subTab !== "server" || !ab.isConnected || document.hidden) {
+          scheduleAuto();
+          return;
+        }
+        void renderAdminStabilityTab(ab, _ov, re, helpers);
+      }, 5000);
+    };
+    if (autoChk) {
+      autoChk.onchange = () => {
+        serverAutoRefresh = autoChk.checked;
+        scheduleAuto();
+      };
+    }
+    if (serverAutoRefresh) scheduleAuto();
+  } else if (subTab === "incidents") {
     const fSt = ab.querySelector("#stb_filt_status") as HTMLSelectElement | null;
     const fSrc = ab.querySelector("#stb_filt_source") as HTMLSelectElement | null;
     if (fSt) fSt.onchange = () => { filterStatus = fSt.value as any; void renderAdminStabilityTab(ab, _ov, re, helpers); };

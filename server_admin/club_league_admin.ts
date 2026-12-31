@@ -2389,7 +2389,9 @@ __srvCtx.app.post("/api/admin/fixture", __srvCtx.admin, (req, res) => {
     if (f.stadium) linkedNtSched.m.stadium = f.stadium;
   }
   __srvCtx.invalidateAgg();
-  __srvCtx.saveNow(false, ["fixtures", "referees", "nationalTeam", "nationalTeamU21"]);
+  const dirtyTables = linkedNtSched ? ["fixtures", "nationalTeam", "nationalTeamU21"] : ["fixtures"];
+  if (req.body.hg !== void 0 && req.body.ag !== void 0 && f.comp === "cup") dirtyTables.push("cupState2026");
+  __srvCtx.saveNow(false, dirtyTables);
   if (realSchedChanged) setTimeout(__srvCtx.runAutoStartTick, 50);
   res.json({ ok: 1, fixture: __srvCtx.pubFx(f) });
 });

@@ -192,15 +192,15 @@ async function pgWriteFixtureNow(id: string, fObj: any, posIdx?: number) {
   }
 }
 
+let _lastClaimErrLogAt = 0;
+
 async function pgTryClaimFixture(id: any, instanceId: any, opts: { allowStatuses?: string[]; staleMs?: number } = {}) {
   if (!__srvCtx.pgActive) return { claimed: true, remote: null };
   const allowStatuses = opts.allowStatuses || ["scheduled", "queued"];
   const staleMs = Number(opts.staleMs) || 18e4;
   const now = Date.now();
   const staleBefore = now - staleMs;
-  try {
-    const r = await __srvCtx.q(
-      `UPDATE fixtures
+  const updateSql = `UPDATE fixtures
        SET data = CASE
          WHEN jsonb_typeof(data->'genProgress') = 'object' THEN
            jsonb_set(
@@ -236,24 +236,48 @@ async function pgTryClaimFixture(id: any, instanceId: any, opts: { allowStatuses
              )
            )
          )
-       RETURNING data`,
-      [id, instanceId, now, allowStatuses, staleBefore]
-    );
-    if (r.rowCount > 0) return { claimed: true, remote: r.rows[0].data };
-    const cur = await __srvCtx.q(`SELECT data FROM fixtures WHERE id = $1`, [id]);
-    if (!cur.rowCount) return { claimed: true, remote: null };
-    return { claimed: false, remote: cur.rows[0].data };
-  } catch (e: any) {
-    console.error("PostgreSQL: ошибка блокировки матча", id, e.message);
-    return { claimed: true, remote: null };
+       RETURNING data`;
+  const updateVals = [id, instanceId, now, allowStatuses, staleBefore];
+  let lastErr: any = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await (__srvCtx.pool?.query
+        ? __srvCtx.pool.query({ text: updateSql, values: updateVals, query_timeout: 8e3 })
+        : __srvCtx.q(updateSql, updateVals));
+      if (r.rowCount > 0) return { claimed: true, remote: r.rows[0].data };
+      const curSql = `SELECT data FROM fixtures WHERE id = $1`;
+      const cur = await (__srvCtx.pool?.query
+        ? __srvCtx.pool.query({ text: curSql, values: [id], query_timeout: 5e3 })
+        : __srvCtx.q(curSql, [id]));
+      if (!cur.rowCount) return { claimed: true, remote: null };
+      return { claimed: false, remote: cur.rows[0].data };
+    } catch (e: any) {
+      lastErr = e;
+      const retryable = __srvCtx.isPgConnectionOrTimeoutError?.(e);
+      if (attempt === 0 && retryable && (!__srvCtx.pool || Number(__srvCtx.pool.waitingCount || 0) < 6)) {
+        await new Promise((r) => setTimeout(r, 300));
+        continue;
+      }
+      break;
+    }
   }
+  const nowErr = Date.now();
+  if (nowErr - _lastClaimErrLogAt >= 5e3) {
+    _lastClaimErrLogAt = nowErr;
+    const poolInfo = __srvCtx.pool
+      ? ` [PG: ${__srvCtx.pool.totalCount || 0}/${__srvCtx.pool.idleCount || 0}/${__srvCtx.pool.waitingCount || 0}]`
+      : "";
+    console.error("PostgreSQL: ошибка блокировки матча", id, (lastErr?.message || lastErr) + poolInfo);
+  }
+  return { claimed: false, remote: null, dbError: true };
 }
 
 function pgRefreshOwner(id: any, instanceId: any) {
   if (!__srvCtx.pgActive) return;
+  // Stale owner timeout is 180s and heartbeat runs every 25s; skip ticks when pool has queued callers.
+  if (__srvCtx.pool && Number(__srvCtx.pool.waitingCount || 0) > 1) return;
   const now = Date.now();
-  __srvCtx.q(
-    `UPDATE fixtures
+  const sql = `UPDATE fixtures
      SET data = CASE
        WHEN jsonb_typeof(data->'genProgress') = 'object' THEN
          jsonb_set(
@@ -263,10 +287,12 @@ function pgRefreshOwner(id: any, instanceId: any) {
        ELSE
          jsonb_set(data, '{_ownerAt}', to_jsonb($3::bigint))
      END
-     WHERE id = $1 AND (data->>'_ownerId') = $2`,
-    [id, instanceId, now]
-  ).catch(() => {
-  });
+     WHERE id = $1 AND (data->>'_ownerId') = $2`;
+  const values = [id, instanceId, now];
+  const p = __srvCtx.pool?.query
+    ? __srvCtx.pool.query({ text: sql, values, query_timeout: 4e3 })
+    : __srvCtx.q(sql, values);
+  p.catch(() => {});
 }
 
 function pgQueueMatch(id: any, get: any) {

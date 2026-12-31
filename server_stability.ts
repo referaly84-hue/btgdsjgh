@@ -1,5 +1,7 @@
 import fs from "fs";
+import os from "os";
 import path from "path";
+import v8 from "v8";
 import zlib from "zlib";
 import crypto from "crypto";
 import type { Express, Request, Response, NextFunction } from "express";
@@ -305,11 +307,252 @@ export function createStabilityController(ctx: StabilityContext) {
     }
   }
 
+  let _prevCpuUsage = process.cpuUsage();
+  let _prevCpuUsageAt = Date.now();
+  let _lastProcCpuPct = 0;
+  let _lastSysCpuPct = 0;
+  let _prevSysCpuTimes = (() => {
+    const cpus = os.cpus() || [];
+    let idle = 0;
+    let total = 0;
+    for (const c of cpus) {
+      const t = c.times;
+      idle += t.idle;
+      total += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+    return { idle, total };
+  })();
+  let _loopTickCount = 0;
+  const _serverHistory: Array<{ at: number; sysCpu: number; procCpu: number; heapMb: number; rssMb: number; lagMs: number }> = [];
+  const SERVER_HISTORY_MAX = 36;
+
+  function sampleCpuMetrics(now = Date.now()) {
+    const elapsedUs = Math.max(1000, (now - _prevCpuUsageAt) * 1000);
+    const curProc = process.cpuUsage(_prevCpuUsage);
+    _prevCpuUsage = process.cpuUsage();
+    _prevCpuUsageAt = now;
+    const cpuCount = Math.max(1, (os.cpus() || []).length || 1);
+    const procTotalUs = curProc.user + curProc.system;
+    _lastProcCpuPct = Math.min(100, Math.round((procTotalUs / (elapsedUs * cpuCount)) * 1000) / 10);
+
+    const cpus = os.cpus() || [];
+    let idle = 0;
+    let total = 0;
+    for (const c of cpus) {
+      const t = c.times;
+      idle += t.idle;
+      total += t.user + t.nice + t.sys + t.idle + t.irq;
+    }
+    const dIdle = idle - _prevSysCpuTimes.idle;
+    const dTotal = total - _prevSysCpuTimes.total;
+    _prevSysCpuTimes = { idle, total };
+    if (dTotal > 0) {
+      _lastSysCpuPct = Math.max(0, Math.min(100, Math.round(((dTotal - dIdle) / dTotal) * 1000) / 10));
+    }
+    return { sysCpuPct: _lastSysCpuPct, procCpuPct: _lastProcCpuPct, procSingleCorePct: Math.round((procTotalUs / elapsedUs) * 1000) / 10 };
+  }
+
+  async function readContainerMemLimit(): Promise<number | null> {
+    const hostTotal = os.totalmem();
+    const candidates = ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"];
+    for (const fp of candidates) {
+      try {
+        const raw = (await fs.promises.readFile(fp, "utf8")).trim();
+        if (!raw || raw === "max") continue;
+        const val = Number(raw);
+        if (Number.isFinite(val) && val > 64 * 1048576 && val < hostTotal * 0.99) {
+          return val;
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  async function collectDetailedServerMetrics() {
+    const now = Date.now();
+    const cpuSample = now - _prevCpuUsageAt >= 400
+      ? sampleCpuMetrics(now)
+      : { sysCpuPct: _lastSysCpuPct, procCpuPct: _lastProcCpuPct, procSingleCorePct: _lastProcCpuPct * Math.max(1, (os.cpus() || []).length || 1) };
+
+    const cpus = os.cpus() || [];
+    const cpuCount = Math.max(1, cpus.length || 1);
+    const loadAvg = os.loadavg();
+    const mem = process.memoryUsage();
+    const heapStats = v8.getHeapStatistics();
+    const sysTotal = os.totalmem();
+    const sysFree = os.freemem();
+    const sysUsed = Math.max(0, sysTotal - sysFree);
+    const cgroupLimit = await readContainerMemLimit();
+
+    let disk: { total: number; used: number; free: number; usedPct: number; path: string } | null = null;
+    try {
+      const targetPath = fs.existsSync(dataDir) ? dataDir : process.cwd();
+      const stfs = await fs.promises.statfs(targetPath);
+      const bSize = Number(stfs.bsize || 0);
+      const total = Number(stfs.blocks || 0) * bSize;
+      const free = Number(stfs.bavail || stfs.bfree || 0) * bSize;
+      const used = Math.max(0, total - free);
+      if (total > 0) {
+        disk = {
+          total,
+          used,
+          free,
+          usedPct: Math.round((used / total) * 1000) / 10,
+          path: targetPath,
+        };
+      }
+    } catch {}
+
+    const db = ctx.getDb() || {};
+    const fixtures: any[] = Array.isArray(db.fixtures) ? db.fixtures : [];
+    let doneFixtures = 0;
+    let liveFixtures = 0;
+    for (let i = 0; i < fixtures.length; i++) {
+      const st = fixtures[i]?.status;
+      if (st === "done") doneFixtures++;
+      else if (st === "live") liveFixtures++;
+    }
+    const backupsBytes = backupsIndex.reduce((acc, b) => acc + Number(b?.sizeBytes || 0), 0);
+
+    const poolStats = ctx.getPgPoolStats?.() || null;
+    let pgDbSizeBytes: number | null = null;
+    let pgActiveConns: number | null = null;
+    if (ctx.getPgActive()) {
+      try {
+        const pgInfo = await Promise.race([
+          ctx.pgQuery(
+            `SELECT pg_database_size(current_database()) AS db_bytes, (SELECT count(*)::int FROM pg_stat_activity WHERE datname = current_database()) AS conns`
+          ),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800)),
+        ]);
+        const row = pgInfo?.rows?.[0];
+        if (row) {
+          pgDbSizeBytes = Number(row.db_bytes || 0);
+          pgActiveConns = Number(row.conns || 0);
+        }
+      } catch {}
+    }
+
+    const activeOpsList: Array<{ label: string; ageMs: number }> = [];
+    for (const op of activeOps.values()) {
+      activeOpsList.push({ label: op.label, ageMs: Math.max(0, now - op.startedAt) });
+    }
+    activeOpsList.sort((a, b) => b.ageMs - a.ageMs);
+
+    const liveLag = loopMonitorTimer ? Math.max(0, now - lastLoopTickAt - 1000) : 0;
+    const recentLag = now - maxRecentLoopLagAt <= 30_000 ? maxRecentLoopLagMs : 0;
+
+    return {
+      ok: 1,
+      now,
+      host: {
+        hostname: os.hostname(),
+        platform: os.platform(),
+        type: os.type(),
+        release: os.release(),
+        arch: os.arch(),
+        nodeVersion: process.version,
+        pid: process.pid,
+        appVersion: ctx.getAppVersion(),
+        processUptimeSec: Math.round(process.uptime()),
+        systemUptimeSec: Math.round(os.uptime()),
+      },
+      cpu: {
+        model: String(cpus[0]?.model || "Unknown CPU").trim(),
+        cores: cpuCount,
+        speedMhz: Number(cpus[0]?.speed || 0),
+        systemUsedPct: cpuSample.sysCpuPct,
+        processUsedPct: cpuSample.procCpuPct,
+        processSingleCorePct: cpuSample.procSingleCorePct,
+        loadAvg: {
+          m1: Math.round(loadAvg[0] * 100) / 100,
+          m5: Math.round(loadAvg[1] * 100) / 100,
+          m15: Math.round(loadAvg[2] * 100) / 100,
+          m1Pct: Math.min(999, Math.round((loadAvg[0] / cpuCount) * 100)),
+        },
+      },
+      memory: {
+        system: {
+          total: sysTotal,
+          used: sysUsed,
+          free: sysFree,
+          usedPct: Math.round((sysUsed / Math.max(1, sysTotal)) * 1000) / 10,
+        },
+        container: cgroupLimit
+          ? {
+              limit: cgroupLimit,
+              used: mem.rss,
+              free: Math.max(0, cgroupLimit - mem.rss),
+              usedPct: Math.round((mem.rss / cgroupLimit) * 1000) / 10,
+            }
+          : null,
+        process: {
+          rss: mem.rss,
+          heapTotal: mem.heapTotal,
+          heapUsed: mem.heapUsed,
+          heapLimit: heapStats.heap_size_limit,
+          heapUsedPct: Math.round((mem.heapUsed / Math.max(1, heapStats.heap_size_limit)) * 1000) / 10,
+          heapFree: Math.max(0, heapStats.heap_size_limit - mem.heapUsed),
+          external: mem.external,
+          arrayBuffers: mem.arrayBuffers,
+        },
+      },
+      disk,
+      eventLoop: {
+        lastLagMs: Math.round(lastLoopLagMs),
+        maxRecentLagMs: Math.round(Math.max(lastLoopLagMs, recentLag, liveLag)),
+        lastLagSnapshot: lastLagSnapshot.at ? lastLagSnapshot : null,
+        lastSlowOp: lastSlowOp.label ? lastSlowOp : null,
+        lastOp: lastOp.label ? lastOp : null,
+        activeOps: activeOpsList.slice(0, 12),
+      },
+      app: {
+        storage: ctx.getPgActive() ? "postgres" : "memory",
+        runningMatches: ctx.getRunningCount?.() || 0,
+        queuedMatches: ctx.getQueueLength?.() || 0,
+        providersAuthBlocked: !!ctx.areAllProvidersAuthBlocked?.(now),
+        teams: Array.isArray(db.teams) ? db.teams.length : 0,
+        players: Array.isArray(db.players) ? db.players.length : 0,
+        fixtures: fixtures.length,
+        doneFixtures,
+        liveFixtures,
+        sessions: db.sessions && typeof db.sessions === "object" ? Object.keys(db.sessions).length : 0,
+        incidentsOpen: getOpenCounts().open,
+        incidentsTotal: incidents.length,
+        backupsCount: backupsIndex.length,
+        backupsBytes,
+      },
+      postgres: {
+        active: ctx.getPgActive(),
+        pool: poolStats ? { ...poolStats, max: 13 } : null,
+        dbSizeBytes: pgDbSizeBytes,
+        activeConnections: pgActiveConns,
+      },
+      history: _serverHistory.slice(-SERVER_HISTORY_MAX),
+    };
+  }
+
   function sampleLoopLag() {
     const now = Date.now();
     const lag = Math.max(0, now - lastLoopTickAt - 1000);
     lastLoopTickAt = now;
     lastLoopLagMs = lag;
+    _loopTickCount++;
+    if (_loopTickCount % 5 === 0) {
+      const cpuS = sampleCpuMetrics(now);
+      const mem = process.memoryUsage();
+      _serverHistory.push({
+        at: now,
+        sysCpu: cpuS.sysCpuPct,
+        procCpu: cpuS.procCpuPct,
+        heapMb: Math.round(mem.heapUsed / 1048576),
+        rssMb: Math.round(mem.rss / 1048576),
+        lagMs: Math.round(lag),
+      });
+      if (_serverHistory.length > SERVER_HISTORY_MAX) {
+        _serverHistory.shift();
+      }
+    }
     if (lag >= 500) {
       const act = formatActiveOpsSummary(now);
       const recent = lastSlowOp.label && now - lastSlowOp.endedAt <= 15_000
@@ -1572,6 +1815,12 @@ export function createStabilityController(ctx: StabilityContext) {
       const counts = getOpenCounts();
       const { token, chatIds } = resolveAlertTargets(st);
       const loginAvgMs = metrics.login.attempts ? Math.round(metrics.login.totalMs / metrics.login.attempts) : 0;
+      const sysTotal = os.totalmem();
+      const sysFree = os.freemem();
+      const sysUsed = Math.max(0, sysTotal - sysFree);
+      const mem = process.memoryUsage();
+      const liveLag = loopMonitorTimer ? Math.max(0, Date.now() - lastLoopTickAt - 1000) : 0;
+      const recentLag = Date.now() - maxRecentLoopLagAt <= 30_000 ? maxRecentLoopLagMs : 0;
 
       res.json({
         ok: 1,
@@ -1579,6 +1828,17 @@ export function createStabilityController(ctx: StabilityContext) {
         appVersion: ctx.getAppVersion(),
         pgActive: ctx.getPgActive(),
         counts,
+        serverSummary: {
+          sysCpuPct: _lastSysCpuPct,
+          procCpuPct: _lastProcCpuPct,
+          cores: Math.max(1, (os.cpus() || []).length || 1),
+          sysRamUsed: sysUsed,
+          sysRamTotal: sysTotal,
+          sysRamUsedPct: Math.round((sysUsed / Math.max(1, sysTotal)) * 1000) / 10,
+          heapMb: Math.round(mem.heapUsed / 1048576),
+          rssMb: Math.round(mem.rss / 1048576),
+          loopLagMs: Math.round(Math.max(lastLoopLagMs, recentLag, liveLag)),
+        },
         metrics: {
           uptimeSec: Math.round((Date.now() - metrics.startedAt) / 1000),
           login: { ...metrics.login, avgMs: loginAvgMs },
@@ -1598,6 +1858,15 @@ export function createStabilityController(ctx: StabilityContext) {
         backups: backupsIndex.slice(0, 60),
         tgRecipients: (ctx.buildTelegramRecipientsList?.() || []).slice(0, 40),
       });
+    });
+
+    app.get("/api/admin/stability/server-metrics", ctx.admin, async (_req: any, res: Response) => {
+      try {
+        const payload = await collectDetailedServerMetrics();
+        res.json(payload);
+      } catch (e: any) {
+        ctx.fail(res, e?.message || "Не удалось собрать метрики сервера", 500);
+      }
     });
 
     app.post("/api/admin/stability/incident/status", ctx.admin, (req: any, res: Response) => {

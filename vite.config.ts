@@ -1,4 +1,3 @@
-import tailwindcss from '@tailwindcss/vite';
 import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
@@ -6,7 +5,6 @@ import {defineConfig} from 'vite';
 export default defineConfig(() => {
   return {
     plugins: [
-      tailwindcss(),
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
