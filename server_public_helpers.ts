@@ -742,6 +742,8 @@ var pubFx = (f: any, compact = false, motMap?: Map<string, { winnerId: string | 
   return base;
 };
 
+const _clubLocksMemo = new Map<string, { at: number; key: string; items: any[] }>();
+
 function getClubMatchLocksForState(req: any) {
   if (!req.me) return [];
   const requested = String(req.query?.teamId || "").trim();
@@ -754,8 +756,13 @@ function getClubMatchLocksForState(req: any) {
   if (!tid || !__srvCtx.team(tid)) return [];
   const now = Date.now();
   const curS = __srvCtx.S();
+  const fxList = __srvCtx.db.fixtures || [];
+  const ver = __srvCtx.publicCacheVer ?? __srvCtx.db?._savedAt ?? 0;
+  const memoKey = `${tid}|${curS}|${ver}|${fxList.length}|${Math.floor(now / 15000)}`;
+  const cached = _clubLocksMemo.get(tid);
+  if (cached && cached.key === memoKey) return cached.items;
   const logCtx = __srvCtx.getLogisticsCtx();
-  return (__srvCtx.db.fixtures || [])
+  const items = fxList
     .filter((f: any) => (!f.season || f.season === curS) && f.status === "scheduled" && (f.home === tid || f.away === tid))
     .map((f: any) => {
       const lineupLock = __srvCtx.getFixtureLineupLockInfo(f, now, tid);
@@ -791,6 +798,12 @@ function getClubMatchLocksForState(req: any) {
     .filter(Boolean)
     .sort((a: any, b: any) => a.kickoffAt - b.kickoffAt)
     .slice(0, 10);
+  if (_clubLocksMemo.size > 120) {
+    const firstKey = _clubLocksMemo.keys().next().value;
+    if (firstKey !== undefined) _clubLocksMemo.delete(firstKey);
+  }
+  _clubLocksMemo.set(tid, { at: now, key: memoKey, items });
+  return items;
 }
 
 var INTERNAL_GROUPS = [

@@ -122,7 +122,7 @@
     } catch (e) { return true; }
   };
   window.__ADSGRAM_SDK_STATE__ = 'loading';
-  window.__ADSGRAM_SDK_SRC__ = 'head';
+  window.__ADSGRAM_SDK_SRC__ = 'proxy';
   window.__loadAdsgramFallback = function () {
     if (!window.__VRPL_CONSENT_FLAG__('ads')) {
       window.__ADSGRAM_SDK_STATE__ = 'disabled_by_consent';
@@ -132,12 +132,12 @@
     window.__ADSGRAM_FALLBACK_STARTED__ = true;
     try {
       var s = document.createElement('script');
-      s.src = '/api/ads/sdk.js';
+      s.src = 'https://sad.adsgram.ai/js/sad.min.js';
       s.async = true;
       s.onload = function () {
         if (window.Adsgram && typeof window.Adsgram.init === 'function') {
           window.__ADSGRAM_SDK_STATE__ = 'loaded';
-          window.__ADSGRAM_SDK_SRC__ = 'proxy';
+          window.__ADSGRAM_SDK_SRC__ = 'cdn';
         }
       };
       s.onerror = function () {
@@ -153,13 +153,18 @@
       if (window.__VRPL_CONSENT_FLAG__('ads') && (!window.Adsgram || typeof window.Adsgram.init !== 'function')) {
         window.__loadAdsgramFallback();
       }
-    }, 2000);
+    }, 3500);
   });
   if (window.__VRPL_CONSENT_FLAG__('ads')) {
     var __ags = document.createElement('script');
-    __ags.src = 'https://sad.adsgram.ai/js/sad.min.js';
+    __ags.src = '/api/ads/sdk.js';
     __ags.async = true;
-    __ags.onload = function () { window.__ADSGRAM_SDK_STATE__ = 'loaded'; window.__ADSGRAM_SDK_SRC__ = 'cdn'; };
+    __ags.onload = function () {
+      if (window.Adsgram && typeof window.Adsgram.init === 'function') {
+        window.__ADSGRAM_SDK_STATE__ = 'loaded';
+        window.__ADSGRAM_SDK_SRC__ = 'proxy';
+      }
+    };
     __ags.onerror = function () { window.__ADSGRAM_SDK_STATE__ = 'error'; window.__loadAdsgramFallback(); };
     document.head.appendChild(__ags);
   } else {

@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import crypto from 'crypto';
+import { gzipSync } from 'node:zlib';
 import {
   type AdErrorCategory,
   type AdServerContext,
@@ -58,10 +59,12 @@ import { SEASON_PRIZES, computePredictionLeaderboard } from './predictions_natio
 
 export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
   let cachedAdsgramSdkJs = '';
+  let cachedAdsgramSdkRaw: Buffer | null = null;
+  let cachedAdsgramSdkGz: Buffer | null = null;
   let cachedAdsgramSdkAt = 0;
   let adsgramSdkFailedAt = 0;
   let adsgramSdkFetchInFlight: Promise<string> | null = null;
-  const ADSGRAM_SDK_TTL_MS = 25 * 60 * 1000;
+  const ADSGRAM_SDK_TTL_MS = 65 * 60 * 1000;
   const ADSGRAM_SDK_FAIL_TTL_MS = 60 * 1000;
 
   async function getCachedAdsgramSdk(forceRefresh = false): Promise<string> {
@@ -87,7 +90,10 @@ export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
           const text = await resp.text();
           if (text && !text.trimStart().startsWith('<') && text.length > 10000 && text.includes('Adsgram')) {
+            const raw = Buffer.from(text, 'utf8');
             cachedAdsgramSdkJs = text;
+            cachedAdsgramSdkRaw = raw;
+            cachedAdsgramSdkGz = gzipSync(raw, { level: 4 });
             cachedAdsgramSdkAt = Date.now();
             adsgramSdkFailedAt = 0;
           }
@@ -113,7 +119,7 @@ export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
 
   registerAdsSdkWarmupRef(getCachedAdsgramSdk);
 
-  app.get('/api/ads/sdk.js', async (_req, res) => {
+  app.get('/api/ads/sdk.js', async (req, res) => {
     try {
       let timer: ReturnType<typeof setTimeout> | null = null;
       const code = await Promise.race([
@@ -129,7 +135,18 @@ export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
         return res.status(502).type('application/javascript').send('// Adsgram SDK upstream unavailable');
       }
       res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=600');
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.vary('Accept-Encoding');
+      const ae = String(req.headers['accept-encoding'] || '');
+      if (cachedAdsgramSdkGz && cachedAdsgramSdkRaw && /\bgzip\b/i.test(ae)) {
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Content-Length', String(cachedAdsgramSdkGz.length));
+        return res.end(cachedAdsgramSdkGz);
+      }
+      if (cachedAdsgramSdkRaw) {
+        res.setHeader('Content-Length', String(cachedAdsgramSdkRaw.length));
+        return res.end(cachedAdsgramSdkRaw);
+      }
       res.send(code);
     } catch {
       res.status(502).type('application/javascript').send('// Failed to fetch Adsgram SDK');

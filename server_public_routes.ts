@@ -59,6 +59,7 @@ const _tableJsonCache = makeJsonCache(20);
 const _regsJsonCache = makeJsonCache(8);
 const _stateLiteJsonCache = makeJsonCache(6);
 const _stateLiteClubJsonCache = makeJsonCache(24);
+const _stateFullJsonCache = makeJsonCache(6);
 const _cupStructureJsonCache = makeJsonCache(6);
 const _leadersJsonCache = makeJsonCache(16);
 const _matchWeatherRefreshAt = new Map<string, number>();
@@ -142,15 +143,21 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   const notifSig = req.me?.role === "club" && req.me.teamId
     ? `${clubNotifCount}:${unreadNotificationsCount}:${clubNotifsTop[0]?.id || ""}:${clubNotifsTop[0]?.read ? 1 : 0}`
     : "";
-  const liteKey = isLite
-    ? `${liteScope}|${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}|${notifSig}`
-    : "";
+  const stateSig = `${liteScope}|${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}|${notifSig}`;
   if (isGuestOrAdminLite) {
-    const liteHit = _stateLiteJsonCache.get(liteKey, 1500);
+    const liteHit = _stateLiteJsonCache.get(stateSig, 3000);
     if (liteHit) return sendCachedJson(req, res, liteHit);
   } else if (isClubLite || (isLite && !req.me)) {
-    const liteHit = (req.me ? _stateLiteClubJsonCache : _stateLiteJsonCache).get(liteKey, 1500);
+    const liteHit = (req.me ? _stateLiteClubJsonCache : _stateLiteJsonCache).get(stateSig, 3000);
     if (liteHit) return sendCachedJson(req, res, liteHit);
+  }
+  const isGuestOrAdminFull = !isLite && !requestedTeamId && (!req.me || req.me.role === "admin");
+  const fullJsonKey = isGuestOrAdminFull
+    ? `${stateSig}|${(__srvCtx.db.teams || []).length}|${(__srvCtx.db.tournaments || []).length}|${(__srvCtx.db.comps || []).length}`
+    : "";
+  if (isGuestOrAdminFull) {
+    const fullHit = _stateFullJsonCache.get(fullJsonKey, liveCnt > 0 ? 3000 : 10000);
+    if (fullHit) return sendCachedJson(req, res, fullHit);
   }
   let liveItems: any[] = [];
   if (liveRaw && liveRaw.length > 0) {
@@ -165,7 +172,7 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
     }
   }
   const metaKey = `${seasonForMeta}:${getPubCacheVer()}:${allFixtures.length}:${doneCnt}:${liveCnt}`;
-  let stateMeta = _stateMetaMemo && _stateMetaMemo.key === metaKey && now - _stateMetaMemo.at < 1500 ? _stateMetaMemo : null;
+  let stateMeta = _stateMetaMemo && _stateMetaMemo.key === metaKey && now - _stateMetaMemo.at < 3000 ? _stateMetaMemo : null;
   if (!stateMeta) {
     stateMeta = {
       key: metaKey,
@@ -205,10 +212,10 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   };
   if (isLite) {
     if (isGuestOrAdminLite || !req.me) {
-      return sendCachedJson(req, res, _stateLiteJsonCache.set(liteKey, payload, liveCnt > 0));
+      return sendCachedJson(req, res, _stateLiteJsonCache.set(stateSig, payload, liveCnt > 0));
     }
     if (isClubLite) {
-      return sendCachedJson(req, res, _stateLiteClubJsonCache.set(liteKey, payload, liveCnt > 0));
+      return sendCachedJson(req, res, _stateLiteClubJsonCache.set(stateSig, payload, liveCnt > 0));
     }
     return res.json(payload);
   }
@@ -216,6 +223,9 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   const fullKey = `${season}:${getPubCacheVer()}:${(__srvCtx.db.teams || []).length}:${(__srvCtx.db.tournaments || []).length}:${(__srvCtx.db.comps || []).length}`;
   if (_stateFullMemo && _stateFullMemo.key === fullKey && now - _stateFullMemo.at < 30000) {
     Object.assign(payload, _stateFullMemo.data);
+    if (isGuestOrAdminFull) {
+      return sendCachedJson(req, res, _stateFullJsonCache.set(fullJsonKey, payload, liveCnt > 0));
+    }
     return res.json(payload);
   }
   if (!__srvCtx.db.trainingCamps) ensureCampsDb(__srvCtx.db);
@@ -244,6 +254,9 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   };
   _stateFullMemo = { key: fullKey, at: now, data: fullData };
   Object.assign(payload, fullData);
+  if (isGuestOrAdminFull) {
+    return sendCachedJson(req, res, _stateFullJsonCache.set(fullJsonKey, payload, liveCnt > 0));
+  }
   res.json(payload);
 });
 
