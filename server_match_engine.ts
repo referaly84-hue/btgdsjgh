@@ -4222,7 +4222,7 @@ function sortQueueByUrgency() {
 }
 
 function pumpQ() {
-  const baseParallel = Math.max(1, +__srvCtx.db.settings.aiParallel || 4);
+  const baseParallel = Math.max(1, +__srvCtx.db.settings.aiParallel || 2);
   const now = Date.now();
   while (queue.length) {
     sortQueueByUrgency();

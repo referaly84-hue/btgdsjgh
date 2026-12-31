@@ -1914,7 +1914,7 @@ function durableHttpSaveMiddleware(req: any, res: any, next: any) {
 function hasPopulatedSecretsObj(sec: any): boolean {
   if (!sec || typeof sec !== "object") return false;
   if (extractDbUrlFromSecObj(sec)) return true;
-  if (__srvCtx.secList(sec.geminiKeys, sec.geminiKey, sec.mistralKeys, sec.mistralKey, sec.openrouterKeys, sec.openrouterKey).length > 0) return true;
+  if (__srvCtx.secList(sec.geminiKeys, sec.geminiKey, sec.mistralKeys, sec.mistralKey).length > 0) return true;
   if (String(sec.tgToken || "").trim() || String(sec.tgChat || "").trim()) return true;
   if (sec.tgChannels && typeof sec.tgChannels === "object" && !Array.isArray(sec.tgChannels)) {
     for (const v of Object.values(sec.tgChannels)) {
@@ -2780,8 +2780,6 @@ __srvCtx.app.get("/api/admin/secrets", __srvCtx.admin, async (req: any, res: any
     mistralModel: __srvCtx.HARDCODED.mistralModel,
     mistralFallbackModel: __srvCtx.HARDCODED.mistralFallbackModel,
     mistralActiveModel: __srvCtx.getEffectiveMistralModel(),
-    hasOpenrouter: __srvCtx.HARDCODED.openrouterKeys.length > 0 || !!process.env.OPENROUTER_API_KEY,
-    openrouterModel: __srvCtx.HARDCODED.openrouterModel,
     hasTgToken: !!__srvCtx.tgToken(),
     tgChat: __srvCtx.tgChat(),
     hasAdminCode: !!(process.env.ADMIN_CODE || sec.adminCode || __srvCtx.db.settings?.adminCode),
@@ -2832,15 +2830,9 @@ __srvCtx.app.post("/api/admin/secrets/import", __srvCtx.admin, async (req: any, 
     updates.mistralKeys = mKeys;
     updates.mistralKey = "";
   }
-  const oKeys = __srvCtx.secList(obj.openrouterKeys, obj.openrouterKey);
-  if (oKeys.length || Array.isArray(obj.openrouterKeys)) {
-    updates.openrouterKeys = oKeys;
-    updates.openrouterKey = "";
-  }
   if (typeof obj.geminiModel === "string" && obj.geminiModel.trim()) updates.geminiModel = __srvCtx.resolveGeminiModel(obj.geminiModel.trim());
   if (typeof obj.mistralModel === "string" && obj.mistralModel.trim()) updates.mistralModel = obj.mistralModel.trim();
   if (typeof obj.mistralFallbackModel === "string" && obj.mistralFallbackModel.trim()) updates.mistralFallbackModel = obj.mistralFallbackModel.trim();
-  if (typeof obj.openrouterModel === "string" && obj.openrouterModel.trim()) updates.openrouterModel = obj.openrouterModel.trim();
   if (typeof obj.workerUrl === "string") updates.workerUrl = __srvCtx.normalizeWorkerUrl(obj.workerUrl);
   if (typeof obj.workerSecret === "string" && !obj.workerSecret.includes("\u2022")) updates.workerSecret = obj.workerSecret.trim();
   if (typeof obj.tgToken === "string" && !obj.tgToken.includes("\u2022")) {
@@ -2906,7 +2898,6 @@ __srvCtx.app.post("/api/admin/secrets/import", __srvCtx.admin, async (req: any, 
     databaseUrlMasked: __srvCtx.maskDatabaseUrl(__srvCtx.HARDCODED.databaseUrl),
     geminiCount: __srvCtx.getGeminiKeys().length,
     mistralCount: __srvCtx.HARDCODED.mistralKeys.length,
-    openrouterCount: __srvCtx.HARDCODED.openrouterKeys.length,
     hasTgToken: !!__srvCtx.tgToken(),
     hasFlyeroApiKey: !!__srvCtx.resolveFlyeroApiKey(),
     hasMgramApiKey: !!__srvCtx.resolveMgramApiKey(),

@@ -59,7 +59,6 @@ function provList() {
   const L = [];
   const gKeys = __srvCtx.getGeminiKeys();
   const mKeys = __srvCtx.secList(__srvCtx.HARDCODED.mistralKeys, process.env.MISTRAL_API_KEY);
-  const oKeys = __srvCtx.secList(__srvCtx.HARDCODED.openrouterKeys, process.env.OPENROUTER_API_KEY);
   const gModel = __srvCtx.getGeminiModel();
   for (let i = 0; i < gKeys.length; i++) {
     L.push({ n: "gemini", id: `gemini_proj_${i + 1}`, key: gKeys[i], model: gModel, max: 32e3 });
@@ -74,9 +73,6 @@ function provList() {
       fallbackModel: __srvCtx.HARDCODED.mistralFallbackModel || __srvCtx.DEFAULT_MISTRAL_FALLBACK_MODEL,
       max: 32e3
     });
-  }
-  for (let i = 0; i < oKeys.length; i++) {
-    L.push({ n: "openrouter", id: `openrouter_${i + 1}`, key: oKeys[i], base: "https://openrouter.ai/api/v1", model: __srvCtx.HARDCODED.openrouterModel, max: 32e3 });
   }
   return L;
 }
@@ -518,7 +514,7 @@ async function callProv(p: any, sys: string, user: string, o: any = {}) {
     return "";
   } catch (err: any) {
     if (p.n !== "gemini" && (ctl.signal.aborted || err?.name === "AbortError" || /this operation was aborted/i.test(String(err?.message || "")))) {
-      const label = p.n === "mistral" ? "Mistral" : p.n === "openrouter" ? "OpenRouter" : String(p.n || "ИИ");
+      const label = p.n === "mistral" ? "Mistral" : String(p.n || "ИИ");
       throw Object.assign(
         new Error(`Превышен таймаут ожидания ответа от ${label} API (${Math.round(timeoutMs / 1000)} с)`),
         { name: "AbortError", status: 408 }

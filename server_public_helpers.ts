@@ -925,7 +925,6 @@ function sanitizeInterviewAnswer(rawAns: string, playerName: string): string {
   const secretsToGuard: string[] = [
     ...__srvCtx.getGeminiKeys(),
     ...__srvCtx.HARDCODED.mistralKeys,
-    ...__srvCtx.HARDCODED.openrouterKeys,
     String(__srvCtx.HARDCODED.databaseUrl || ""),
     String(__srvCtx.HARDCODED.adminCode || ""),
     String(__srvCtx.db.settings?.adminCode || ""),

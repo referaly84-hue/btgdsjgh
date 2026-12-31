@@ -210,7 +210,7 @@ export interface AiRuntimeContextStore {
 }
 
 export interface AiProviderEntry {
-  n: "gemini" | "mistral" | "openrouter" | string;
+  n: "gemini" | "mistral" | string;
   id: string;
   key: string;
   base?: string;

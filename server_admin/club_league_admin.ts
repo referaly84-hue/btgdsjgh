@@ -384,7 +384,6 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
   const envGemini = __srvCtx.getEnvGeminiKeys();
   const activeGeminiModel = __srvCtx.getGeminiModel();
   const mistralAll = __srvCtx.secList(__srvCtx.HARDCODED.mistralKeys, process.env.MISTRAL_API_KEY);
-  const openrouterAll = __srvCtx.secList(__srvCtx.HARDCODED.openrouterKeys, process.env.OPENROUTER_API_KEY);
   const tgTok = __srvCtx.tgToken();
   const dbUrlVal = __srvCtx.HARDCODED.databaseUrl;
   const flyeroKey = __srvCtx.resolveFlyeroApiKey();
@@ -394,8 +393,7 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
     gemini: activeGeminiModel,
     mistral: __srvCtx.HARDCODED.mistralModel,
     mistralFallback: __srvCtx.HARDCODED.mistralFallbackModel,
-    mistralActive: __srvCtx.getEffectiveMistralModel(),
-    openrouter: __srvCtx.HARDCODED.openrouterModel
+    mistralActive: __srvCtx.getEffectiveMistralModel()
   };
   const playersByTeam = new Map<string, any[]>();
   const abroadSet = new Set<string>();
@@ -511,10 +509,7 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
       geminiCooling: activeGemini.filter((k) => __srvCtx.isKeyBlocked(k, now, activeGeminiModel)).length,
       mistral: mistralAll.length > 0,
       mistralCount: mistralAll.length,
-      mistralTails: mistralAll.map((k) => "\u2026" + k.slice(-4)),
-      openrouter: openrouterAll.length > 0,
-      openrouterCount: openrouterAll.length,
-      openrouterTails: openrouterAll.map((k) => "\u2026" + k.slice(-4))
+      mistralTails: mistralAll.map((k) => "\u2026" + k.slice(-4))
     },
     models: effModels,
     log: (__srvCtx.db.llmlog || []).slice(-25).reverse(),
@@ -1355,9 +1350,9 @@ __srvCtx.app.post("/api/admin/settings", __srvCtx.admin, async (req, res) => {
   if (typeof b.aiPromptNoteScope === "string" && ["all", "matches_tv", "matches"].includes(b.aiPromptNoteScope.trim())) {
     s.aiPromptNoteScope = b.aiPromptNoteScope.trim();
   }
-  const KEYF: Record<string, string[]> = { gemini: ["geminiKeys", "geminiKey"], mistral: ["mistralKeys", "mistralKey"], openrouter: ["openrouterKeys", "openrouterKey"] };
-  const MODF: Record<string, string> = { gemini: "geminiModel", mistral: "mistralModel", openrouter: "openrouterModel" };
-  for (const k of ["gemini", "mistral", "openrouter"]) {
+  const KEYF: Record<string, string[]> = { gemini: ["geminiKeys", "geminiKey"], mistral: ["mistralKeys", "mistralKey"] };
+  const MODF: Record<string, string> = { gemini: "geminiModel", mistral: "mistralModel" };
+  for (const k of ["gemini", "mistral"]) {
     const raw = b.keys?.[k];
     const list = typeof raw === "string" ? raw.split(/[\n,;\s|]+/) : Array.isArray(raw) ? raw : null;
     if (list) {

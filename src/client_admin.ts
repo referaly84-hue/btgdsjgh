@@ -74,7 +74,7 @@ export function registerClientAdmin(__cliCtx: any) {
 
     const { openQuickBotMsgModal, openRemoveClubUserModal } = createAdminModals(__cliCtx, re);
 
-    if (!ov.keys.gemini && !ov.keys.mistral && !ov.keys.openrouter) {
+    if (!ov.keys.gemini && !ov.keys.mistral) {
       insertSafeHtml(
         ab,
         'beforebegin',

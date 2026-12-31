@@ -2858,7 +2858,6 @@ var _origFetch = globalThis.fetch;
 var PROXY_ROUTES = [
   ["https://generativelanguage.googleapis.com", "/gemini"],
   ["https://api.mistral.ai", "/mistral"],
-  ["https://openrouter.ai", "/openrouter"],
   ["https://api.telegram.org", "/telegram"]
 ];
 
@@ -3349,13 +3348,10 @@ function resolveLinkniSellCode(): string {
 var HARDCODED = {
   get geminiKeys() { const s = __srvCtx.readSecretsFile(); return secList(s.geminiKeys, s.geminiKey); },
   get mistralKeys() { const s = __srvCtx.readSecretsFile(); return secList(s.mistralKeys, s.mistralKey); },
-  get openrouterKeys() { const s = __srvCtx.readSecretsFile(); return secList(s.openrouterKeys, s.openrouterKey); },
   get mistralKey() { return this.mistralKeys[0] || ""; },
-  get openrouterKey() { return this.openrouterKeys[0] || ""; },
   get geminiModel() { return __srvCtx.resolveGeminiModel(__srvCtx.readSecretsFile().geminiModel || process.env.GEMINI_MODEL || __srvCtx.DEFAULT_GEMINI_PRIMARY_MODEL); },
   get mistralModel() { return String(__srvCtx.readSecretsFile().mistralModel || process.env.MISTRAL_MODEL || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL).trim() || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL; },
   get mistralFallbackModel() { return String(__srvCtx.readSecretsFile().mistralFallbackModel || process.env.MISTRAL_FALLBACK_MODEL || __srvCtx.DEFAULT_MISTRAL_FALLBACK_MODEL).trim() || __srvCtx.DEFAULT_MISTRAL_FALLBACK_MODEL; },
-  get openrouterModel() { return String(__srvCtx.readSecretsFile().openrouterModel || process.env.OPENROUTER_MODEL || "openrouter/free").trim(); },
   get databaseUrl() { return String(__srvCtx.readDbUrlFromSecrets() || process.env.DATABASE_URL || process.env.POSTGRES_URL || __srvCtx._pgHardcodedManualUrl || "").trim(); },
   get tgToken() { const t = String(__srvCtx.readSecretsFile().tgToken || "").trim(); return t.includes("\u2022") ? "" : t; },
   get tgWebhookSecret() { return String(__srvCtx.readSecretsFile().tgWebhookSecret || process.env.TG_WEBHOOK_SECRET || "").trim(); },
@@ -3372,7 +3368,6 @@ var HARDCODED_LEGACY = {
   geminiKeys: [],
   geminiModel: __srvCtx.DEFAULT_GEMINI_PRIMARY_MODEL,
   mistralKey: "",
-  openrouterKey: "",
   tgToken: "",
   tgChat: ""
 };

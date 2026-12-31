@@ -87,7 +87,7 @@ function resolveGeminiModel(rawModel: any) {
 function normalizeWorkerUrl(rawUrl: any) {
   try {
     let u = String(rawUrl || "").trim().replace(/\/+$/, "");
-    u = u.replace(/\/+(?:gemini|mistral|openrouter|telegram)$/i, "").replace(/\/+$/, "");
+    u = u.replace(/\/+(?:gemini|mistral|telegram)$/i, "").replace(/\/+$/, "");
     return u;
   } catch {
     return "";
@@ -343,6 +343,8 @@ function getEffectiveGeminiModel(now = Date.now()): string {
   return primary;
 }
 const geminiKeyInFlight = new Map<string, number>();
+const geminiKeyLastCallAt = new Map<string, number>();
+const GEMINI_PER_KEY_MIN_GAP_MS = 1500;
 
 async function llm(sys: any, user: any, { json = true, schema = null as any, task = "", temp = 0.9, max = 16e3, grounded = false, thinking = undefined as any } = {}) {
   const cx = __srvCtx.aiCtx.getStore();
@@ -391,7 +393,6 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     __srvCtx.mistralRoundRobinIndex = (__srvCtx.mistralRoundRobinIndex + 1) % mProvs.length;
     mProvs = [...mProvs.slice(__srvCtx.mistralRoundRobinIndex), ...mProvs.slice(0, __srvCtx.mistralRoundRobinIndex)];
   }
-  const oProvs = all.filter((p: any) => p.n === "openrouter");
 
   let canonicalSys = sys && String(sys).trim() ? String(sys) : "";
   let canonicalUser = String(user || "");
@@ -436,7 +437,17 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
       : undefined;
     const callOpts: any = { json, schema, temp, max, grounded: useGrounded, thinking, ...(cappedTimeoutMs ? { timeoutMs: cappedTimeoutMs } : {}) };
     const inFlightKey = p.n === "gemini" ? String(p.key || "") : "";
-    if (inFlightKey) geminiKeyInFlight.set(inFlightKey, (geminiKeyInFlight.get(inFlightKey) || 0) + 1);
+    if (inFlightKey) {
+      if (process.env.NODE_ENV !== "test") {
+        const lastAt = geminiKeyLastCallAt.get(inFlightKey) || 0;
+        const waitMs = GEMINI_PER_KEY_MIN_GAP_MS - (Date.now() - lastAt);
+        if (waitMs > 0 && waitMs <= GEMINI_PER_KEY_MIN_GAP_MS) {
+          await __srvCtx.sleep(waitMs);
+        }
+      }
+      geminiKeyLastCallAt.set(inFlightKey, Date.now());
+      geminiKeyInFlight.set(inFlightKey, (geminiKeyInFlight.get(inFlightKey) || 0) + 1);
+    }
     try {
       const text = await __srvCtx.callProv(provRun, canonicalSys, canonicalUser, callOpts);
       rawText = String(text || "");
@@ -623,7 +634,7 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     return null;
   };
 
-  // Allow secondary providers (Mistral / OpenRouter) as failover even on full match tasks when Gemini is exhausted or timing out.
+  // Allow Mistral as failover even on full match tasks when Gemini is exhausted or timing out.
   const allowSecondaryProviders = true;
   if (allowSecondaryProviders && mProvs.length && !(__srvCtx.mistralSkipUntil > Date.now()) && remainingBudgetMs() >= 15_000) {
     const mPrimary = __srvCtx.HARDCODED.mistralModel || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL;
@@ -637,23 +648,6 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     if (!mistralTimedOutInCall && mFallback && mFallback !== mPrimary && isMistralUsingFallback(Date.now()) && !(__srvCtx.mistralSkipUntil > Date.now()) && remainingBudgetMs() >= 15_000) {
       const fallbackText = await tryMistralModel(mFallback, 2);
       if (fallbackText !== null) return fallbackText;
-    }
-  }
-
-  if (allowSecondaryProviders && remainingBudgetMs() >= 12_000) {
-    for (const p of oProvs) {
-      if (remainingBudgetMs() < 12_000) break;
-      if (__srvCtx.getCooldownEntry(p.key, p.model, Date.now())) continue;
-      hadAnyAttempt = true;
-      const res = await runProviderAttempt(p, p.model, false);
-      if (res.ok) return res.text;
-
-      const errObj = res.err;
-      trackErr(errObj);
-      if (errObj.authInvalid || errObj.billingInvalid || errObj.status === 401 || errObj.status === 402 || errObj.status === 403 || errObj.status === 408 || errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError) {
-        __srvCtx.coolKey(p, errObj, p.model);
-      }
-      await __srvCtx.sleep(errObj.badJson ? 80 : 120);
     }
   }
 
@@ -673,8 +667,7 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     cx.calls = Math.max(0, cx.calls - 1);
     const activeCooldowns = [
       ...modelChain.flatMap((m: string) => gProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, m, now))),
-      ...(allowSecondaryProviders ? mProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, getEffectiveMistralModel(now), now)) : []),
-      ...(allowSecondaryProviders ? oProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, p.model, now)) : [])
+      ...(allowSecondaryProviders ? mProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, getEffectiveMistralModel(now), now)) : [])
     ].filter(Boolean);
     const hasDailyCooldown = activeCooldowns.some((kc: any) => kc?.daily);
     const hasRateOrTransientCooldown = activeCooldowns.some((kc: any) => !kc?.authInvalid && !kc?.billingInvalid && !kc?.notFound && (kc?.status === 429 || kc?.status >= 500 || kc?.status === 408 || kc?.status === 524 || kc?.status === 0));
@@ -1478,8 +1471,7 @@ function buildAdminAiStatusPayload() {
       mistral: __srvCtx.HARDCODED.mistralKeys.length || process.env.MISTRAL_API_KEY ? getEffectiveMistralModel(now) : "",
       mistralPrimary: __srvCtx.HARDCODED.mistralModel,
       mistralFallback: __srvCtx.HARDCODED.mistralFallbackModel,
-      mistralUsingFallback: isMistralUsingFallback(now),
-      openrouter: __srvCtx.HARDCODED.openrouterKeys.length || process.env.OPENROUTER_API_KEY ? __srvCtx.HARDCODED.openrouterModel : ""
+      mistralUsingFallback: isMistralUsingFallback(now)
     },
     database: {
       active: __srvCtx.pgActive,
