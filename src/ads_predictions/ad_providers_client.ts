@@ -1562,7 +1562,7 @@ function attachFlyeroRevalidationWatcher() {
   flyeroWatcherAttached = true;
 
   const maybeRevalidate = () => {
-    if (flyeroActivePromise) return;
+    if (document.hidden || flyeroActivePromise) return;
     if (flyeroPassedUntil > 0 && Date.now() >= flyeroPassedUntil) {
       flyeroPassedUntil = 0;
       void ensureFlyeroStartupGate();
@@ -1574,7 +1574,7 @@ function attachFlyeroRevalidationWatcher() {
       maybeRevalidate();
     }
   });
-  window.setInterval(maybeRevalidate, 5 * 60 * 1000);
+  window.setInterval(maybeRevalidate, 10 * 60 * 1000);
 }
 
 export async function ensureFlyeroStartupGate(opts?: { forceCheck?: boolean }): Promise<boolean> {

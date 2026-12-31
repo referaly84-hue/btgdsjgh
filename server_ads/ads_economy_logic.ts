@@ -2573,11 +2573,11 @@ export function startAdsSdkWarmup() {
   _adsSdkWarmupTimeout = setTimeout(() => {
     _adsSdkWarmupTimeout = null;
     fetchFn(false).catch(() => {});
-  }, 400);
+  }, 3000);
   _adsSdkWarmupTimeout.unref?.();
   _adsSdkWarmupInterval = setInterval(() => {
     fetchFn(true).catch(() => {});
-  }, 25 * 60 * 1000);
+  }, 60 * 60 * 1000);
   _adsSdkWarmupInterval.unref?.();
 }
 

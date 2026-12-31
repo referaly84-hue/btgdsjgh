@@ -936,9 +936,9 @@ export function createStabilityController(ctx: StabilityContext) {
     watchdogStartTimer = setTimeout(() => {
       watchdogStartTimer = null;
       runWatchdogTick();
-    }, 20e3);
+    }, 60e3);
     watchdogStartTimer.unref?.();
-    watchdogIntervalTimer = setInterval(runWatchdogTick, 30e3);
+    watchdogIntervalTimer = setInterval(runWatchdogTick, 120e3);
     watchdogIntervalTimer.unref?.();
   }
 

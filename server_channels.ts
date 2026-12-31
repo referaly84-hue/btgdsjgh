@@ -2398,11 +2398,12 @@ export function createChannelsController(ctx: ChannelsServerContext) {
     db.settings.tgDailyChannelSent ||= {};
     db.settings.tgDailyChannelSent[dateStr] ||= {};
 
+    if (!force && db.settings.tgDailyChannelSent[dateStr][comp]) {
+      return { comp, matches: 0, sentSchedule: false, sentPosters: 0 };
+    }
+
     const items = collectDailyItemsForComp(comp, dateStr);
     if (!items.length) return { comp, matches: 0, sentSchedule: false, sentPosters: 0 };
-    if (!force && db.settings.tgDailyChannelSent[dateStr][comp]) {
-      return { comp, matches: items.length, sentSchedule: false, sentPosters: 0 };
-    }
 
     db.settings.tgDailyChannelSent[dateStr][comp] = new Date().toISOString();
     ctx.save();
@@ -2436,7 +2437,9 @@ export function createChannelsController(ctx: ChannelsServerContext) {
 
     midnightTickLock = true;
     try {
+      const sentMap = db.settings.tgDailyChannelSent?.[dateStr];
       for (const comp of DAILY_COMPS) {
+        if (sentMap && sentMap[comp]) continue;
         await dispatchMidnightForComp(comp, dateStr, false);
       }
       if (ctx.onDailyMidnightExtra) {

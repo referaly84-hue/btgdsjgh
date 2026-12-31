@@ -1338,6 +1338,7 @@ async function reconcileDesyncedCompletedMatches() {
 __srvCtx.invalidateAgg();
 
 const DEFAULT_AI_LEAD_SEC = 360;
+let _lastAutoAuxSyncAt = 0;
 
 function runAutoStartTick() {
   const opTok = stabilityCtrl?.beginTrackedOp?.("tick:autoStart") || 0;
@@ -1352,13 +1353,16 @@ function runAutoStartTick() {
   const now = Date.now();
   const allBlockedNow = __srvCtx.areAllProvidersAuthBlocked(now);
   if (allBlockedNow) return;
-  try {
-    __srvCtx.maybeAutoStartSeasonBreak();
-    const chNt = __srvCtx.syncNationalTeamFixtures();
-    const chFr = __srvCtx.ensureApprovedFriendlyFixtures();
-    if (chNt || chFr) __srvCtx.save(["fixtures", "friendlyRequests", "nationalTeam", "nationalTeamU21", "settings"]);
-  } catch (e: any) {
-    console.error("auto sync nt/friendly:", e?.message);
+  if (now - _lastAutoAuxSyncAt >= 30_000) {
+    _lastAutoAuxSyncAt = now;
+    try {
+      __srvCtx.maybeAutoStartSeasonBreak();
+      const chNt = __srvCtx.syncNationalTeamFixtures();
+      const chFr = __srvCtx.ensureApprovedFriendlyFixtures();
+      if (chNt || chFr) __srvCtx.save(["fixtures", "friendlyRequests", "nationalTeam", "nationalTeamU21", "settings"]);
+    } catch (e: any) {
+      console.error("auto sync nt/friendly:", e?.message);
+    }
   }
   const lead = (db.settings.aiLeadSec !== void 0 ? Math.max(0, +db.settings.aiLeadSec) : DEFAULT_AI_LEAD_SEC) * 1e3;
   const inGlobalAutoCooldown = now < Number(__srvCtx.globalAutoRetryCooldownUntil || 0);
@@ -1529,8 +1533,8 @@ function checkPreMatchTgAlertsTick() {
   }
 }
 
-const DB_INTEGRITY_INITIAL_DELAY_MS = 60 * 1000;
-const DB_INTEGRITY_INTERVAL_MS = 30 * 60 * 1000;
+const DB_INTEGRITY_INITIAL_DELAY_MS = 180 * 1000;
+const DB_INTEGRITY_INTERVAL_MS = 2 * 60 * 60 * 1000;
 
 function runPeriodicDbIntegrityWatchdog() {
   const opTok = stabilityCtrl?.beginTrackedOp?.("tick:dbIntegrity") || 0;
@@ -1610,12 +1614,12 @@ async function startBackgroundWorkers() {
 
   __srvCtx.resumeLive();
 
-  scheduleWorkerInterval(runDailySyncTick, 36e5);
-  scheduleWorkerTimeout(runAutoStartTick, 2e3);
-  scheduleWorkerInterval(runAutoStartTick, 3e3);
-  scheduleWorkerTimeout(() => { stabilityCtrl?.trackOp?.("tick:midnight", () => __srvCtx.checkMidnightScheduleTick()); }, 3e3);
-  scheduleWorkerInterval(() => { stabilityCtrl?.trackOp?.("tick:midnight", () => __srvCtx.checkMidnightScheduleTick()); }, 2e4);
-  scheduleWorkerTimeout(checkPreMatchTgAlertsTick, 6e3);
+  scheduleWorkerInterval(runDailySyncTick, 6 * 36e5);
+  scheduleWorkerTimeout(runAutoStartTick, 4e3);
+  scheduleWorkerInterval(runAutoStartTick, 10e3);
+  scheduleWorkerTimeout(() => { stabilityCtrl?.trackOp?.("tick:midnight", () => __srvCtx.checkMidnightScheduleTick()); }, 5e3);
+  scheduleWorkerInterval(() => { stabilityCtrl?.trackOp?.("tick:midnight", () => __srvCtx.checkMidnightScheduleTick()); }, 60e3);
+  scheduleWorkerTimeout(checkPreMatchTgAlertsTick, 15e3);
   scheduleWorkerInterval(checkPreMatchTgAlertsTick, PREMATCH_ALERT_CHECK_INTERVAL_MS);
   scheduleWorkerTimeout(runPeriodicDbIntegrityWatchdog, DB_INTEGRITY_INITIAL_DELAY_MS);
   scheduleWorkerInterval(runPeriodicDbIntegrityWatchdog, DB_INTEGRITY_INTERVAL_MS);
@@ -2405,6 +2409,7 @@ async function startServer(opts?: { startWorkers?: boolean }) {
     } else if (fs3.existsSync(publicDir)) {
       app.use(express.static(publicDir, { maxAge: "30d" }));
     }
+    const _htmlMemo = new Map<string, { mtimeMs: number; raw: string }>();
     app.get("*", (req, res) => {
       if (req.path.startsWith("/assets/") || /\.(?:js|mjs|cjs|ts|tsx|jsx|css|map|json|svg|png|jpe?g|gif|webp|ico|woff2?)$/i.test(req.path)) {
         if (/\.(?:js|mjs|cjs|ts|tsx|jsx)$/i.test(req.path)) {
@@ -2413,7 +2418,19 @@ async function startServer(opts?: { startWorkers?: boolean }) {
         return res.status(404).send("Not Found");
       }
       const sendHtmlFileWithNonce = (filePath: string, resObj: any) => {
-        const raw = fs3.readFileSync(filePath, "utf8");
+        let raw = "";
+        try {
+          const st = fs3.statSync(filePath);
+          const cached = _htmlMemo.get(filePath);
+          if (cached && cached.mtimeMs === st.mtimeMs) {
+            raw = cached.raw;
+          } else {
+            raw = fs3.readFileSync(filePath, "utf8");
+            _htmlMemo.set(filePath, { mtimeMs: st.mtimeMs, raw });
+          }
+        } catch {
+          raw = fs3.readFileSync(filePath, "utf8");
+        }
         const nonce = String(resObj?.locals?.cspNonce || "");
         resObj.setHeader("Content-Type", "text/html; charset=utf-8");
         resObj.setHeader("Cache-Control", "no-cache");

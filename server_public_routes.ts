@@ -60,6 +60,7 @@ const _regsJsonCache = makeJsonCache(8);
 const _stateLiteJsonCache = makeJsonCache(6);
 const _stateLiteClubJsonCache = makeJsonCache(24);
 const _cupStructureJsonCache = makeJsonCache(6);
+const _leadersJsonCache = makeJsonCache(16);
 const _matchWeatherRefreshAt = new Map<string, number>();
 const MATCH_WEATHER_RETRY_MS = 10 * 60 * 1000;
 function scheduleMatchWeatherRefresh(f: any, city: string, date: string, time: string) {
@@ -1295,6 +1296,11 @@ __srvCtx.app.get("/api/live/:id", async (req: any, res: any) => {
 __srvCtx.app.get("/api/leaders", async (req: any, res: any) => {
   try {
   const comp = String(req.query.comp || "rpl");
+  const allFx = Array.isArray(__srvCtx.db.fixtures) ? __srvCtx.db.fixtures : [];
+  const hasLive = allFx.some((f: any) => f && f.status === "live");
+  const leadersCacheKey = `${__srvCtx.S()}|${getPubCacheVer()}|${allFx.length}|${comp}`;
+  const leadersHit = _leadersJsonCache.get(leadersCacheKey, hasLive ? 15000 : 120000);
+  if (leadersHit) return sendCachedJson(req, res, leadersHit);
   const A = __srvCtx.agg();
   const torStats = await __srvCtx.getTeamOfRoundStatsForComp(comp);
   const compDoneFx = __srvCtx.seasonFx().filter(
@@ -1670,14 +1676,15 @@ __srvCtx.app.get("/api/leaders", async (req: any, res: any) => {
       });
     }
   }
-  res.json({
+  const leadersPayload = {
     players: P,
     teams: T,
     teamAgeReport: {
       rounds: compRounds,
       teams: teamAgeTeams
     }
-  });
+  };
+  return sendCachedJson(req, res, _leadersJsonCache.set(leadersCacheKey, leadersPayload, hasLive));
   } catch (err: any) {
     console.error("[GET /api/leaders]", err);
     return __srvCtx.fail(res, err?.message || "Ошибка загрузки статистики", 500);

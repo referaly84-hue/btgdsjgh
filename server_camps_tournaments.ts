@@ -2579,13 +2579,24 @@ export function parseMskDateTimeToMs(mskStr: any): number | null {
 
 export function processExpiredTournamentInvites(ctx: CampsTournamentsContext): number {
   const db = ctx.getDb();
-  ensureCampsDb(db);
+  const list = db?.tournaments;
+  if (!Array.isArray(list) || !list.length) return 0;
   const now = Date.now();
+  let hasDue = false;
+  for (let i = 0; i < list.length; i++) {
+    const trn = list[i];
+    if (trn && trn.invitesCloseAtMs && !trn.invitesClosedProcessed && Number.isFinite(Number(trn.invitesCloseAtMs)) && now >= Number(trn.invitesCloseAtMs)) {
+      hasDue = true;
+      break;
+    }
+  }
+  if (!hasDue) return 0;
+  ensureCampsDb(db);
   const nowIso = new Date(now).toISOString();
   let closedTournaments = 0;
   let declinedTotal = 0;
 
-  for (const trn of db.tournaments || []) {
+  for (const trn of list) {
     if (!trn || !trn.invitesCloseAtMs || trn.invitesClosedProcessed) continue;
     const closeMs = Number(trn.invitesCloseAtMs);
     if (!Number.isFinite(closeMs) || now < closeMs) continue;
@@ -3349,7 +3360,7 @@ export function startCampsInviteSweep(ctx: CampsTournamentsContext) {
       processExpiredTournamentInvites(ctx);
     } catch {
     }
-  }, 15000);
+  }, 120_000);
   _inviteSweepTimer.unref?.();
 }
 

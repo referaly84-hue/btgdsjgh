@@ -1332,9 +1332,9 @@ async function boot() {
       S.st?.liveDraw?.active ||
       S.st?.matchTvLive?.active
     );
-    const base = isBusy ? 4000 : 12000;
+    const base = isBusy ? 6000 : 25000;
     if (statePollErrors <= 0) return base;
-    return Math.min(30000, base * Math.pow(2, Math.min(statePollErrors, 3)));
+    return Math.min(45000, base * Math.pow(2, Math.min(statePollErrors, 3)));
   }
   function scheduleNextStatePoll(delayMs?: number) {
     if (statePollTimer) {
@@ -3783,22 +3783,57 @@ boot();
   }
 
   let lastPingAt = 0;
-  setTimeout(() => {
-    lastPingAt = Date.now();
-    pingPresence();
-  }, 6000);
-  setInterval(() => {
-    const isDraw = isAppRoutePrefix('/draw');
-    const minInterval = isDraw ? 4000 : 20000;
-    if (Date.now() - lastPingAt >= minInterval) {
-      lastPingAt = Date.now();
-      pingPresence();
+  let presenceTimer: any = null;
+  function nextPresenceDelayMs() {
+    if (isAppRoutePrefix('/draw')) {
+      return window.S?.st?.liveDraw?.active ? 10000 : 25000;
     }
-  }, 4000);
-  const onNavPing = () => setTimeout(() => {
-    lastPingAt = Date.now();
-    pingPresence(true);
-  }, 250);
+    return 60000;
+  }
+  function schedulePresencePing(delayMs?: number) {
+    if (presenceTimer) {
+      clearTimeout(presenceTimer);
+      presenceTimer = null;
+    }
+    if (typeof document !== 'undefined' && document.hidden) return;
+    presenceTimer = setTimeout(() => {
+      presenceTimer = null;
+      if (document.hidden) return;
+      lastPingAt = Date.now();
+      void pingPresence().finally(() => schedulePresencePing());
+    }, delayMs ?? nextPresenceDelayMs());
+  }
+  schedulePresencePing(6000);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (presenceTimer) {
+          clearTimeout(presenceTimer);
+          presenceTimer = null;
+        }
+        return;
+      }
+      const elapsed = Date.now() - lastPingAt;
+      if (elapsed >= nextPresenceDelayMs()) {
+        lastPingAt = Date.now();
+        void pingPresence().finally(() => schedulePresencePing());
+      } else {
+        schedulePresencePing(Math.max(2000, nextPresenceDelayMs() - elapsed));
+      }
+    });
+  }
+  let navPingTimer: any = null;
+  const onNavPing = () => {
+    if (navPingTimer) clearTimeout(navPingTimer);
+    navPingTimer = setTimeout(() => {
+      navPingTimer = null;
+      if (document.hidden) return;
+      const isDraw = isAppRoutePrefix('/draw');
+      if (!isDraw && Date.now() - lastPingAt < 10000) return;
+      lastPingAt = Date.now();
+      void pingPresence(true).finally(() => schedulePresencePing());
+    }, 350);
+  };
   window.addEventListener('popstate', onNavPing);
   window.addEventListener('vrpl:navigate', onNavPing);
 })();
