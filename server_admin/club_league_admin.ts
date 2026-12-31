@@ -383,6 +383,9 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
   const activeGemini = __srvCtx.getGeminiKeys();
   const envGemini = __srvCtx.getEnvGeminiKeys();
   const activeGeminiModel = __srvCtx.getGeminiModel();
+  const groqAll = __srvCtx.secList(__srvCtx.HARDCODED.groqKeys, process.env.GROQ_API_KEY);
+  const nvidiaAll = __srvCtx.secList(__srvCtx.HARDCODED.nvidiaKeys, process.env.NVIDIA_API_KEY);
+  const sambanovaAll = __srvCtx.secList(__srvCtx.HARDCODED.sambanovaKeys, process.env.SAMBANOVA_API_KEY);
   const mistralAll = __srvCtx.secList(__srvCtx.HARDCODED.mistralKeys, process.env.MISTRAL_API_KEY);
   const tgTok = __srvCtx.tgToken();
   const dbUrlVal = __srvCtx.HARDCODED.databaseUrl;
@@ -391,6 +394,9 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
   const fileGeminiCount = Array.isArray(sec.geminiKeys) ? sec.geminiKeys.length : (typeof sec.geminiKeys === "string" && sec.geminiKeys.trim() ? sec.geminiKeys.split(/[\n,;\s|]+/).filter(Boolean).length : 0);
   const effModels = {
     gemini: activeGeminiModel,
+    groq: __srvCtx.HARDCODED.groqModel,
+    nvidia: __srvCtx.HARDCODED.nvidiaModel,
+    sambanova: __srvCtx.HARDCODED.sambanovaModel,
     mistral: __srvCtx.HARDCODED.mistralModel,
     mistralFallback: __srvCtx.HARDCODED.mistralFallbackModel,
     mistralActive: __srvCtx.getEffectiveMistralModel()
@@ -507,6 +513,15 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
       geminiEnvCount: envGemini.length,
       geminiTails: activeGemini.map((k) => "\u2026" + k.slice(-4)),
       geminiCooling: activeGemini.filter((k) => __srvCtx.isKeyBlocked(k, now, activeGeminiModel)).length,
+      groq: groqAll.length > 0,
+      groqCount: groqAll.length,
+      groqTails: groqAll.map((k) => "\u2026" + k.slice(-4)),
+      nvidia: nvidiaAll.length > 0,
+      nvidiaCount: nvidiaAll.length,
+      nvidiaTails: nvidiaAll.map((k) => "\u2026" + k.slice(-4)),
+      sambanova: sambanovaAll.length > 0,
+      sambanovaCount: sambanovaAll.length,
+      sambanovaTails: sambanovaAll.map((k) => "\u2026" + k.slice(-4)),
       mistral: mistralAll.length > 0,
       mistralCount: mistralAll.length,
       mistralTails: mistralAll.map((k) => "\u2026" + k.slice(-4))
@@ -1350,9 +1365,28 @@ __srvCtx.app.post("/api/admin/settings", __srvCtx.admin, async (req, res) => {
   if (typeof b.aiPromptNoteScope === "string" && ["all", "matches_tv", "matches"].includes(b.aiPromptNoteScope.trim())) {
     s.aiPromptNoteScope = b.aiPromptNoteScope.trim();
   }
-  const KEYF: Record<string, string[]> = { gemini: ["geminiKeys", "geminiKey"], mistral: ["mistralKeys", "mistralKey"] };
-  const MODF: Record<string, string> = { gemini: "geminiModel", mistral: "mistralModel" };
-  for (const k of ["gemini", "mistral"]) {
+  const KEYF: Record<string, string[]> = {
+    gemini: ["geminiKeys", "geminiKey"],
+    groq: ["groqKeys", "groqKey"],
+    nvidia: ["nvidiaKeys", "nvidiaKey"],
+    sambanova: ["sambanovaKeys", "sambanovaKey"],
+    mistral: ["mistralKeys", "mistralKey"]
+  };
+  const MODF: Record<string, string> = {
+    gemini: "geminiModel",
+    groq: "groqModel",
+    nvidia: "nvidiaModel",
+    sambanova: "sambanovaModel",
+    mistral: "mistralModel"
+  };
+  const DEFAULT_MOD: Record<string, string> = {
+    gemini: __srvCtx.DEFAULT_GEMINI_PRIMARY_MODEL,
+    groq: __srvCtx.DEFAULT_GROQ_PRIMARY_MODEL,
+    nvidia: __srvCtx.DEFAULT_NVIDIA_PRIMARY_MODEL,
+    sambanova: __srvCtx.DEFAULT_SAMBANOVA_PRIMARY_MODEL,
+    mistral: __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL
+  };
+  for (const k of ["gemini", "groq", "nvidia", "sambanova", "mistral"]) {
     const raw = b.keys?.[k];
     const list = typeof raw === "string" ? raw.split(/[\n,;\s|]+/) : Array.isArray(raw) ? raw : null;
     if (list) {
@@ -1364,7 +1398,7 @@ __srvCtx.app.post("/api/admin/settings", __srvCtx.admin, async (req, res) => {
       const mv = b.models[k].trim();
       secUpdates[MODF[k]] = mv
         ? (k === "gemini" ? __srvCtx.resolveGeminiModel(mv) : mv)
-        : (k === "gemini" ? __srvCtx.DEFAULT_GEMINI_PRIMARY_MODEL : (k === "mistral" ? __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL : ""));
+        : (DEFAULT_MOD[k] || "");
     }
   }
   if (typeof b.models?.mistralFallback === "string") {
@@ -1389,6 +1423,9 @@ __srvCtx.app.post("/api/admin/settings", __srvCtx.admin, async (req, res) => {
     secretsFile: "secrets.json",
     geminiCount: __srvCtx.getGeminiKeys().length,
     geminiModel: __srvCtx.getGeminiModel(),
+    groqModel: __srvCtx.HARDCODED.groqModel,
+    nvidiaModel: __srvCtx.HARDCODED.nvidiaModel,
+    sambanovaModel: __srvCtx.HARDCODED.sambanovaModel,
     mistralModel: __srvCtx.HARDCODED.mistralModel,
     mistralFallbackModel: __srvCtx.HARDCODED.mistralFallbackModel,
     hasDatabaseUrl: !!__srvCtx.HARDCODED.databaseUrl,

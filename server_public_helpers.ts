@@ -924,12 +924,18 @@ function sanitizeInterviewAnswer(rawAns: string, playerName: string): string {
   if (!ans) return safeDeflection;
   const secretsToGuard: string[] = [
     ...__srvCtx.getGeminiKeys(),
+    ...__srvCtx.HARDCODED.groqKeys,
+    ...__srvCtx.HARDCODED.nvidiaKeys,
+    ...__srvCtx.HARDCODED.sambanovaKeys,
     ...__srvCtx.HARDCODED.mistralKeys,
     String(__srvCtx.HARDCODED.databaseUrl || ""),
     String(__srvCtx.HARDCODED.adminCode || ""),
     String(__srvCtx.db.settings?.adminCode || ""),
     String(process.env.ADMIN_CODE || ""),
     String(process.env.GEMINI_API_KEY || ""),
+    String(process.env.GROQ_API_KEY || ""),
+    String(process.env.NVIDIA_API_KEY || ""),
+    String(process.env.SAMBANOVA_API_KEY || ""),
     String(process.env.MISTRAL_API_KEY || ""),
     String(__srvCtx.tgToken() || ""),
     ...(Array.isArray(__srvCtx.db.teams) ? __srvCtx.db.teams.map((t: any) => String(t?.code || "")) : [])

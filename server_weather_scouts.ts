@@ -3347,9 +3347,15 @@ function resolveLinkniSellCode(): string {
 
 var HARDCODED = {
   get geminiKeys() { const s = __srvCtx.readSecretsFile(); return secList(s.geminiKeys, s.geminiKey); },
+  get groqKeys() { const s = __srvCtx.readSecretsFile(); return secList(s.groqKeys, s.groqKey); },
+  get nvidiaKeys() { const s = __srvCtx.readSecretsFile(); return secList(s.nvidiaKeys, s.nvidiaKey); },
+  get sambanovaKeys() { const s = __srvCtx.readSecretsFile(); return secList(s.sambanovaKeys, s.sambanovaKey); },
   get mistralKeys() { const s = __srvCtx.readSecretsFile(); return secList(s.mistralKeys, s.mistralKey); },
   get mistralKey() { return this.mistralKeys[0] || ""; },
   get geminiModel() { return __srvCtx.resolveGeminiModel(__srvCtx.readSecretsFile().geminiModel || process.env.GEMINI_MODEL || __srvCtx.DEFAULT_GEMINI_PRIMARY_MODEL); },
+  get groqModel() { return String(__srvCtx.readSecretsFile().groqModel || process.env.GROQ_MODEL || __srvCtx.DEFAULT_GROQ_PRIMARY_MODEL).trim() || __srvCtx.DEFAULT_GROQ_PRIMARY_MODEL; },
+  get nvidiaModel() { return String(__srvCtx.readSecretsFile().nvidiaModel || process.env.NVIDIA_MODEL || __srvCtx.DEFAULT_NVIDIA_PRIMARY_MODEL).trim() || __srvCtx.DEFAULT_NVIDIA_PRIMARY_MODEL; },
+  get sambanovaModel() { return String(__srvCtx.readSecretsFile().sambanovaModel || process.env.SAMBANOVA_MODEL || __srvCtx.DEFAULT_SAMBANOVA_PRIMARY_MODEL).trim() || __srvCtx.DEFAULT_SAMBANOVA_PRIMARY_MODEL; },
   get mistralModel() { return String(__srvCtx.readSecretsFile().mistralModel || process.env.MISTRAL_MODEL || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL).trim() || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL; },
   get mistralFallbackModel() { return String(__srvCtx.readSecretsFile().mistralFallbackModel || process.env.MISTRAL_FALLBACK_MODEL || __srvCtx.DEFAULT_MISTRAL_FALLBACK_MODEL).trim() || __srvCtx.DEFAULT_MISTRAL_FALLBACK_MODEL; },
   get databaseUrl() { return String(__srvCtx.readDbUrlFromSecrets() || process.env.DATABASE_URL || process.env.POSTGRES_URL || __srvCtx._pgHardcodedManualUrl || "").trim(); },

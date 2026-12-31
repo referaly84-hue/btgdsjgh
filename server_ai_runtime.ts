@@ -34,6 +34,12 @@ export function registerAiRuntimeModule(__srvCtx: ServerContext) {
     mistralFallbackUntil: { enumerable: true, configurable: true, get: () => mistralFallbackUntil, set: (v: any) => { mistralFallbackUntil = v; } },
     mistralPrimaryFailStreak: { enumerable: true, configurable: true, get: () => mistralPrimaryFailStreak, set: (v: any) => { mistralPrimaryFailStreak = v; } },
     mistralPrimaryLastFailAt: { enumerable: true, configurable: true, get: () => mistralPrimaryLastFailAt, set: (v: any) => { mistralPrimaryLastFailAt = v; } },
+    groqRoundRobinIndex: { enumerable: true, configurable: true, get: () => groqRoundRobinIndex, set: (v: any) => { groqRoundRobinIndex = v; } },
+    groqSkipUntil: { enumerable: true, configurable: true, get: () => groqSkipUntil, set: (v: any) => { groqSkipUntil = v; } },
+    nvidiaRoundRobinIndex: { enumerable: true, configurable: true, get: () => nvidiaRoundRobinIndex, set: (v: any) => { nvidiaRoundRobinIndex = v; } },
+    nvidiaSkipUntil: { enumerable: true, configurable: true, get: () => nvidiaSkipUntil, set: (v: any) => { nvidiaSkipUntil = v; } },
+    sambanovaRoundRobinIndex: { enumerable: true, configurable: true, get: () => sambanovaRoundRobinIndex, set: (v: any) => { sambanovaRoundRobinIndex = v; } },
+    sambanovaSkipUntil: { enumerable: true, configurable: true, get: () => sambanovaSkipUntil, set: (v: any) => { sambanovaSkipUntil = v; } },
     mistralRoundRobinIndex: { enumerable: true, configurable: true, get: () => mistralRoundRobinIndex, set: (v: any) => { mistralRoundRobinIndex = v; } },
     mistralSkipUntil: { enumerable: true, configurable: true, get: () => mistralSkipUntil, set: (v: any) => { mistralSkipUntil = v; } },
     modelErrorStreak: { enumerable: true, configurable: true, get: () => modelErrorStreak },
@@ -58,10 +64,43 @@ function provList() {
   __srvCtx.syncSecretsFromDisk();
   const L = [];
   const gKeys = __srvCtx.getGeminiKeys();
+  const grKeys = __srvCtx.secList(__srvCtx.HARDCODED.groqKeys, process.env.GROQ_API_KEY);
+  const nvKeys = __srvCtx.secList(__srvCtx.HARDCODED.nvidiaKeys, process.env.NVIDIA_API_KEY);
+  const snKeys = __srvCtx.secList(__srvCtx.HARDCODED.sambanovaKeys, process.env.SAMBANOVA_API_KEY);
   const mKeys = __srvCtx.secList(__srvCtx.HARDCODED.mistralKeys, process.env.MISTRAL_API_KEY);
   const gModel = __srvCtx.getGeminiModel();
   for (let i = 0; i < gKeys.length; i++) {
     L.push({ n: "gemini", id: `gemini_proj_${i + 1}`, key: gKeys[i], model: gModel, max: 32e3 });
+  }
+  for (let i = 0; i < grKeys.length; i++) {
+    L.push({
+      n: "groq",
+      id: `groq_${i + 1}`,
+      key: grKeys[i],
+      base: "https://api.groq.com/openai/v1",
+      model: __srvCtx.HARDCODED.groqModel || __srvCtx.DEFAULT_GROQ_PRIMARY_MODEL,
+      max: 32e3
+    });
+  }
+  for (let i = 0; i < nvKeys.length; i++) {
+    L.push({
+      n: "nvidia",
+      id: `nvidia_${i + 1}`,
+      key: nvKeys[i],
+      base: "https://integrate.api.nvidia.com/v1",
+      model: __srvCtx.HARDCODED.nvidiaModel || __srvCtx.DEFAULT_NVIDIA_PRIMARY_MODEL,
+      max: 32e3
+    });
+  }
+  for (let i = 0; i < snKeys.length; i++) {
+    L.push({
+      n: "sambanova",
+      id: `sambanova_${i + 1}`,
+      key: snKeys[i],
+      base: "https://api.sambanova.ai/v1",
+      model: __srvCtx.HARDCODED.sambanovaModel || __srvCtx.DEFAULT_SAMBANOVA_PRIMARY_MODEL,
+      max: 16e3
+    });
   }
   for (let i = 0; i < mKeys.length; i++) {
     L.push({
@@ -318,7 +357,9 @@ function recordAiKeyAttempt(key: string, model: string, info: { ok: boolean; ms:
 async function callProv(p: any, sys: string, user: string, o: any = {}) {
   const defaultTimeoutMs = p.n === "gemini"
     ? (o.max >= 16e3 ? 38e3 : o.max >= 4e3 ? 30e3 : 20e3)
-    : (o.max >= 16e3 ? 36e3 : o.max >= 4e3 ? 28e3 : 20e3);
+    : (p.n === "groq" || p.n === "sambanova")
+      ? (o.max >= 16e3 ? 30e3 : o.max >= 4e3 ? 22e3 : 16e3)
+      : (o.max >= 16e3 ? 36e3 : o.max >= 4e3 ? 28e3 : 20e3);
   const timeoutMs = o.timeoutMs || defaultTimeoutMs;
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), timeoutMs);
   try {
@@ -514,7 +555,11 @@ async function callProv(p: any, sys: string, user: string, o: any = {}) {
     return "";
   } catch (err: any) {
     if (p.n !== "gemini" && (ctl.signal.aborted || err?.name === "AbortError" || /this operation was aborted/i.test(String(err?.message || "")))) {
-      const label = p.n === "mistral" ? "Mistral" : String(p.n || "ИИ");
+      const label = p.n === "mistral" ? "Mistral"
+        : p.n === "groq" ? "Groq"
+          : p.n === "nvidia" ? "NVIDIA NIM"
+            : p.n === "sambanova" ? "SambaNova"
+              : String(p.n || "ИИ");
       throw Object.assign(
         new Error(`Превышен таймаут ожидания ответа от ${label} API (${Math.round(timeoutMs / 1000)} с)`),
         { name: "AbortError", status: 408 }
@@ -544,6 +589,12 @@ var stickyFallbackModel: { model: string; until: number; replacedModel: string }
 
 var geminiRoundRobinIndex = 0;
 
+var groqRoundRobinIndex = 0;
+
+var nvidiaRoundRobinIndex = 0;
+
+var sambanovaRoundRobinIndex = 0;
+
 var mistralRoundRobinIndex = 0;
 
 const GEMINI_CIRCUIT_WINDOW_MS = 90 * 1000;
@@ -555,6 +606,12 @@ const MISTRAL_CIRCUIT_WINDOW_MS = 90 * 1000;
 var geminiFailStreak = 0;
 
 var geminiLastFailAt = 0;
+
+var groqSkipUntil = 0;
+
+var nvidiaSkipUntil = 0;
+
+var sambanovaSkipUntil = 0;
 
 var mistralPrimaryFailStreak = 0;
 
@@ -574,6 +631,9 @@ function resetAllAiFailoverState() {
   stickyFallbackModel = null;
   geminiFailStreak = 0;
   geminiLastFailAt = 0;
+  groqSkipUntil = 0;
+  nvidiaSkipUntil = 0;
+  sambanovaSkipUntil = 0;
   mistralPrimaryFailStreak = 0;
   mistralPrimaryLastFailAt = 0;
   mistralFallbackUntil = 0;
@@ -636,7 +696,7 @@ var coolKey = (p: any, e: any, modelOverride?: string) => {
     }
   }
   const transientMs = streak >= 3 ? 5 * 6e4 : streak === 2 ? 9e4 : 45e3;
-  const rateLimitMs = p?.n === "mistral"
+  const rateLimitMs = p?.n !== "gemini"
     ? (e.retryAfterMs || (streak >= 2 ? 25e3 : 10e3))
     : (e.retryAfterMs || (streak >= 2 ? 12e4 : 6e4));
   const ms = isBilling

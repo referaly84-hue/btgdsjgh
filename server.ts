@@ -258,8 +258,11 @@ Object.defineProperties(serverCtx, {
   DATA_DIR: { enumerable: true, configurable: true, get: () => DATA_DIR },
   DB_FILE: { enumerable: true, configurable: true, get: () => DB_FILE },
   DEFAULT_GEMINI_PRIMARY_MODEL: { enumerable: true, configurable: true, get: () => DEFAULT_GEMINI_PRIMARY_MODEL },
+  DEFAULT_GROQ_PRIMARY_MODEL: { enumerable: true, configurable: true, get: () => DEFAULT_GROQ_PRIMARY_MODEL },
   DEFAULT_MISTRAL_FALLBACK_MODEL: { enumerable: true, configurable: true, get: () => DEFAULT_MISTRAL_FALLBACK_MODEL },
   DEFAULT_MISTRAL_PRIMARY_MODEL: { enumerable: true, configurable: true, get: () => DEFAULT_MISTRAL_PRIMARY_MODEL },
+  DEFAULT_NVIDIA_PRIMARY_MODEL: { enumerable: true, configurable: true, get: () => DEFAULT_NVIDIA_PRIMARY_MODEL },
+  DEFAULT_SAMBANOVA_PRIMARY_MODEL: { enumerable: true, configurable: true, get: () => DEFAULT_SAMBANOVA_PRIMARY_MODEL },
   DIST_ROOT_DIR: { enumerable: true, configurable: true, get: () => DIST_ROOT_DIR },
   GEMINI_PRESET_MODELS: { enumerable: true, configurable: true, get: () => GEMINI_PRESET_MODELS },
   MDIR: { enumerable: true, configurable: true, get: () => MDIR },
@@ -384,6 +387,12 @@ Object.defineProperties(serverCtx, {
 });
 
 const DEFAULT_GEMINI_PRIMARY_MODEL = "gemini-3.6-flash";
+
+const DEFAULT_GROQ_PRIMARY_MODEL = "openai/gpt-oss-120b";
+
+const DEFAULT_NVIDIA_PRIMARY_MODEL = "meta/llama-3.3-70b-instruct";
+
+const DEFAULT_SAMBANOVA_PRIMARY_MODEL = "gpt-oss-120b";
 
 const DEFAULT_MISTRAL_PRIMARY_MODEL = "ministral-14b-latest";
 

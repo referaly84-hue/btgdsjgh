@@ -387,12 +387,18 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     __srvCtx.geminiRoundRobinIndex = (__srvCtx.geminiRoundRobinIndex + 1) % gProvs.length;
     gProvs = [...gProvs.slice(__srvCtx.geminiRoundRobinIndex), ...gProvs.slice(0, __srvCtx.geminiRoundRobinIndex)];
   }
-  const mistralProvsRaw = all.filter((p: any) => p.n === "mistral");
-  let mProvs = mistralProvsRaw;
-  if (mProvs.length > 1) {
-    __srvCtx.mistralRoundRobinIndex = (__srvCtx.mistralRoundRobinIndex + 1) % mProvs.length;
-    mProvs = [...mProvs.slice(__srvCtx.mistralRoundRobinIndex), ...mProvs.slice(0, __srvCtx.mistralRoundRobinIndex)];
-  }
+  const rotateProvs = (name: string, indexKey: "groqRoundRobinIndex" | "nvidiaRoundRobinIndex" | "sambanovaRoundRobinIndex" | "mistralRoundRobinIndex") => {
+    const raw = all.filter((p: any) => p.n === name);
+    if (raw.length > 1) {
+      __srvCtx[indexKey] = (__srvCtx[indexKey] + 1) % raw.length;
+      return [...raw.slice(__srvCtx[indexKey]), ...raw.slice(0, __srvCtx[indexKey])];
+    }
+    return raw;
+  };
+  const groqProvs = rotateProvs("groq", "groqRoundRobinIndex");
+  const nvidiaProvs = rotateProvs("nvidia", "nvidiaRoundRobinIndex");
+  const sambanovaProvs = rotateProvs("sambanova", "sambanovaRoundRobinIndex");
+  const mProvs = rotateProvs("mistral", "mistralRoundRobinIndex");
 
   let canonicalSys = sys && String(sys).trim() ? String(sys) : "";
   let canonicalUser = String(user || "");
@@ -634,8 +640,65 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     return null;
   };
 
-  // Allow Mistral as failover even on full match tasks when Gemini is exhausted or timing out.
+  // Failover chain: Gemini -> Groq -> NVIDIA NIM -> SambaNova -> Mistral.
+  const tryOpenAiCompatProvider = async (
+    provs: any[],
+    targetModel: string,
+    skipKey: "groqSkipUntil" | "nvidiaSkipUntil" | "sambanovaSkipUntil",
+    maxFailures: number
+  ) => {
+    if (!provs.length || !targetModel || __srvCtx[skipKey] > Date.now() || remainingBudgetMs() < 15_000) return null;
+    let errorsOnProv = 0;
+    let timedOut = false;
+    let cursor = 0;
+    while (errorsOnProv < maxFailures && !timedOut && remainingBudgetMs() >= 15_000) {
+      const avail = provs.filter((p: any) => !__srvCtx.getCooldownEntry(p.key, "__AUTH__", Date.now()) && !__srvCtx.getCooldownEntry(p.key, targetModel, Date.now()));
+      if (!avail.length) break;
+      const p = avail[cursor % avail.length];
+      cursor++;
+
+      hadAnyAttempt = true;
+      const res = await runProviderAttempt(p, targetModel, false);
+      if (res.ok) return res.text;
+
+      const errObj = res.err;
+      trackErr(errObj);
+
+      const isAuthOrBilling = !!(errObj.authInvalid || errObj.billingInvalid || errObj.status === 401 || errObj.status === 402 || errObj.status === 403);
+      if (isAuthOrBilling) {
+        __srvCtx.coolKey(p, errObj, targetModel);
+        const hasOtherAvail = provs.some((cand: any) => !__srvCtx.getCooldownEntry(cand.key, "__AUTH__", Date.now()) && !__srvCtx.getCooldownEntry(cand.key, targetModel, Date.now()));
+        if (hasOtherAvail) continue;
+        __srvCtx[skipKey] = Date.now() + 30 * 60 * 1000;
+        break;
+      }
+
+      if (errObj.name === "AbortError" || errObj.status === 408) timedOut = true;
+      errorsOnProv++;
+      if (errObj.status === 408 || errObj.status === 429 || errObj.status === 404 || errObj.status >= 500 || errObj.name === "AbortError" || errObj.networkError) {
+        __srvCtx.coolKey(p, errObj, targetModel);
+      }
+      if (timedOut || errorsOnProv >= maxFailures || __srvCtx[skipKey] > Date.now()) break;
+      await __srvCtx.sleep(errObj.status === 429 ? 900 : (errObj.badJson ? 80 : 250));
+    }
+    return null;
+  };
+
   const allowSecondaryProviders = true;
+  if (allowSecondaryProviders) {
+    const grModel = __srvCtx.HARDCODED.groqModel || __srvCtx.DEFAULT_GROQ_PRIMARY_MODEL;
+    const grText = await tryOpenAiCompatProvider(groqProvs, grModel, "groqSkipUntil", 2);
+    if (grText !== null) return grText;
+
+    const nvModel = __srvCtx.HARDCODED.nvidiaModel || __srvCtx.DEFAULT_NVIDIA_PRIMARY_MODEL;
+    const nvText = await tryOpenAiCompatProvider(nvidiaProvs, nvModel, "nvidiaSkipUntil", 2);
+    if (nvText !== null) return nvText;
+
+    const snModel = __srvCtx.HARDCODED.sambanovaModel || __srvCtx.DEFAULT_SAMBANOVA_PRIMARY_MODEL;
+    const snText = await tryOpenAiCompatProvider(sambanovaProvs, snModel, "sambanovaSkipUntil", 2);
+    if (snText !== null) return snText;
+  }
+
   if (allowSecondaryProviders && mProvs.length && !(__srvCtx.mistralSkipUntil > Date.now()) && remainingBudgetMs() >= 15_000) {
     const mPrimary = __srvCtx.HARDCODED.mistralModel || __srvCtx.DEFAULT_MISTRAL_PRIMARY_MODEL;
     const mFallback = __srvCtx.HARDCODED.mistralFallbackModel || __srvCtx.DEFAULT_MISTRAL_FALLBACK_MODEL;
@@ -667,6 +730,9 @@ async function llm(sys: any, user: any, { json = true, schema = null as any, tas
     cx.calls = Math.max(0, cx.calls - 1);
     const activeCooldowns = [
       ...modelChain.flatMap((m: string) => gProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, m, now))),
+      ...(allowSecondaryProviders ? groqProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, p.model, now)) : []),
+      ...(allowSecondaryProviders ? nvidiaProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, p.model, now)) : []),
+      ...(allowSecondaryProviders ? sambanovaProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, p.model, now)) : []),
       ...(allowSecondaryProviders ? mProvs.map((p: any) => __srvCtx.getCooldownEntry(p.key, getEffectiveMistralModel(now), now)) : [])
     ].filter(Boolean);
     const hasDailyCooldown = activeCooldowns.some((kc: any) => kc?.daily);
@@ -1468,6 +1534,12 @@ function buildAdminAiStatusPayload() {
       primary: activeModel,
       effective: getEffectiveGeminiModel(now),
       presets: __srvCtx.GEMINI_PRESET_MODELS,
+      groq: __srvCtx.HARDCODED.groqKeys.length || process.env.GROQ_API_KEY ? __srvCtx.HARDCODED.groqModel : "",
+      groqCount: __srvCtx.secList(__srvCtx.HARDCODED.groqKeys, process.env.GROQ_API_KEY).length,
+      nvidia: __srvCtx.HARDCODED.nvidiaKeys.length || process.env.NVIDIA_API_KEY ? __srvCtx.HARDCODED.nvidiaModel : "",
+      nvidiaCount: __srvCtx.secList(__srvCtx.HARDCODED.nvidiaKeys, process.env.NVIDIA_API_KEY).length,
+      sambanova: __srvCtx.HARDCODED.sambanovaKeys.length || process.env.SAMBANOVA_API_KEY ? __srvCtx.HARDCODED.sambanovaModel : "",
+      sambanovaCount: __srvCtx.secList(__srvCtx.HARDCODED.sambanovaKeys, process.env.SAMBANOVA_API_KEY).length,
       mistral: __srvCtx.HARDCODED.mistralKeys.length || process.env.MISTRAL_API_KEY ? getEffectiveMistralModel(now) : "",
       mistralPrimary: __srvCtx.HARDCODED.mistralModel,
       mistralFallback: __srvCtx.HARDCODED.mistralFallbackModel,

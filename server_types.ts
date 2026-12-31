@@ -210,7 +210,7 @@ export interface AiRuntimeContextStore {
 }
 
 export interface AiProviderEntry {
-  n: "gemini" | "mistral" | string;
+  n: "gemini" | "groq" | "nvidia" | "sambanova" | "mistral" | string;
   id: string;
   key: string;
   base?: string;
@@ -286,6 +286,9 @@ export interface ServerContext {
   CARD_SYS: string;
   STAFF_SYS: string;
   DEFAULT_GEMINI_PRIMARY_MODEL: string;
+  DEFAULT_GROQ_PRIMARY_MODEL: string;
+  DEFAULT_NVIDIA_PRIMARY_MODEL: string;
+  DEFAULT_SAMBANOVA_PRIMARY_MODEL: string;
   DEFAULT_MISTRAL_PRIMARY_MODEL: string;
   DEFAULT_MISTRAL_FALLBACK_MODEL: string;
   GEMINI_PRESET_MODELS: string[];
@@ -395,6 +398,12 @@ export interface ServerContext {
   mistralFallbackUntil: number;
   mistralPrimaryFailStreak: number;
   mistralPrimaryLastFailAt: number;
+  groqRoundRobinIndex: number;
+  groqSkipUntil: number;
+  nvidiaRoundRobinIndex: number;
+  nvidiaSkipUntil: number;
+  sambanovaRoundRobinIndex: number;
+  sambanovaSkipUntil: number;
   mistralRoundRobinIndex: number;
   mistralSkipUntil: number;
   stickyFallbackModel: string | null;

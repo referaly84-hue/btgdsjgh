@@ -1914,7 +1914,7 @@ function durableHttpSaveMiddleware(req: any, res: any, next: any) {
 function hasPopulatedSecretsObj(sec: any): boolean {
   if (!sec || typeof sec !== "object") return false;
   if (extractDbUrlFromSecObj(sec)) return true;
-  if (__srvCtx.secList(sec.geminiKeys, sec.geminiKey, sec.mistralKeys, sec.mistralKey).length > 0) return true;
+  if (__srvCtx.secList(sec.geminiKeys, sec.geminiKey, sec.groqKeys, sec.groqKey, sec.nvidiaKeys, sec.nvidiaKey, sec.sambanovaKeys, sec.sambanovaKey, sec.mistralKeys, sec.mistralKey).length > 0) return true;
   if (String(sec.tgToken || "").trim() || String(sec.tgChat || "").trim()) return true;
   if (sec.tgChannels && typeof sec.tgChannels === "object" && !Array.isArray(sec.tgChannels)) {
     for (const v of Object.values(sec.tgChannels)) {
@@ -2076,9 +2076,6 @@ function saveSecretsFile(updates: any) {
       delete merged.PG_HARDCODED;
       delete merged.pg;
     }
-    delete merged.groqKeys;
-    delete merged.groqKey;
-    delete merged.groqModel;
     __srvCtx.fs3.writeFileSync(target, JSON.stringify(merged, null, 2), "utf8");
     try {
       const st = __srvCtx.fs3.statSync(target);
@@ -2776,6 +2773,12 @@ __srvCtx.app.get("/api/admin/secrets", __srvCtx.admin, async (req: any, res: any
     databaseUrlMasked: __srvCtx.maskDatabaseUrl(__srvCtx.HARDCODED.databaseUrl),
     pgActive,
     pgError: pgLastError,
+    hasGroq: __srvCtx.HARDCODED.groqKeys.length > 0 || !!process.env.GROQ_API_KEY,
+    groqModel: __srvCtx.HARDCODED.groqModel,
+    hasNvidia: __srvCtx.HARDCODED.nvidiaKeys.length > 0 || !!process.env.NVIDIA_API_KEY,
+    nvidiaModel: __srvCtx.HARDCODED.nvidiaModel,
+    hasSambanova: __srvCtx.HARDCODED.sambanovaKeys.length > 0 || !!process.env.SAMBANOVA_API_KEY,
+    sambanovaModel: __srvCtx.HARDCODED.sambanovaModel,
     hasMistral: __srvCtx.HARDCODED.mistralKeys.length > 0 || !!process.env.MISTRAL_API_KEY,
     mistralModel: __srvCtx.HARDCODED.mistralModel,
     mistralFallbackModel: __srvCtx.HARDCODED.mistralFallbackModel,
@@ -2825,12 +2828,30 @@ __srvCtx.app.post("/api/admin/secrets/import", __srvCtx.admin, async (req: any, 
     updates.geminiKeys = gKeys;
     updates.geminiKey = "";
   }
+  const grKeys = __srvCtx.secList(obj.groqKeys, obj.groqKey);
+  if (grKeys.length || Array.isArray(obj.groqKeys)) {
+    updates.groqKeys = grKeys;
+    updates.groqKey = "";
+  }
+  const nvKeys = __srvCtx.secList(obj.nvidiaKeys, obj.nvidiaKey);
+  if (nvKeys.length || Array.isArray(obj.nvidiaKeys)) {
+    updates.nvidiaKeys = nvKeys;
+    updates.nvidiaKey = "";
+  }
+  const snKeys = __srvCtx.secList(obj.sambanovaKeys, obj.sambanovaKey);
+  if (snKeys.length || Array.isArray(obj.sambanovaKeys)) {
+    updates.sambanovaKeys = snKeys;
+    updates.sambanovaKey = "";
+  }
   const mKeys = __srvCtx.secList(obj.mistralKeys, obj.mistralKey);
   if (mKeys.length || Array.isArray(obj.mistralKeys)) {
     updates.mistralKeys = mKeys;
     updates.mistralKey = "";
   }
   if (typeof obj.geminiModel === "string" && obj.geminiModel.trim()) updates.geminiModel = __srvCtx.resolveGeminiModel(obj.geminiModel.trim());
+  if (typeof obj.groqModel === "string" && obj.groqModel.trim()) updates.groqModel = obj.groqModel.trim();
+  if (typeof obj.nvidiaModel === "string" && obj.nvidiaModel.trim()) updates.nvidiaModel = obj.nvidiaModel.trim();
+  if (typeof obj.sambanovaModel === "string" && obj.sambanovaModel.trim()) updates.sambanovaModel = obj.sambanovaModel.trim();
   if (typeof obj.mistralModel === "string" && obj.mistralModel.trim()) updates.mistralModel = obj.mistralModel.trim();
   if (typeof obj.mistralFallbackModel === "string" && obj.mistralFallbackModel.trim()) updates.mistralFallbackModel = obj.mistralFallbackModel.trim();
   if (typeof obj.workerUrl === "string") updates.workerUrl = __srvCtx.normalizeWorkerUrl(obj.workerUrl);
@@ -2897,6 +2918,9 @@ __srvCtx.app.post("/api/admin/secrets/import", __srvCtx.admin, async (req: any, 
     hasDatabaseUrl: !!__srvCtx.HARDCODED.databaseUrl,
     databaseUrlMasked: __srvCtx.maskDatabaseUrl(__srvCtx.HARDCODED.databaseUrl),
     geminiCount: __srvCtx.getGeminiKeys().length,
+    groqCount: __srvCtx.HARDCODED.groqKeys.length,
+    nvidiaCount: __srvCtx.HARDCODED.nvidiaKeys.length,
+    sambanovaCount: __srvCtx.HARDCODED.sambanovaKeys.length,
     mistralCount: __srvCtx.HARDCODED.mistralKeys.length,
     hasTgToken: !!__srvCtx.tgToken(),
     hasFlyeroApiKey: !!__srvCtx.resolveFlyeroApiKey(),
